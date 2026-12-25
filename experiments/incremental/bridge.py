@@ -14,7 +14,15 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 ORIGINAL = ROOT / 'upstream/texpresso/build'
 MAIN = 'paper.tex'
+MAX_PAGES = 100  # Also enforced before rasterization in browser.patch.
 SCALE = 72 / (72.27 * 65536)
+
+
+def check_page_count(count):
+    if count > MAX_PAGES:
+        raise ValueError(f'This document has {count} pages. In Situ TeX supports up to {MAX_PAGES} pages.')
+    if count < 1:
+        raise ValueError('No complete page was produced. Check the LaTeX source.')
 
 
 def launcher_path(name):
@@ -152,8 +160,8 @@ def prose_row(line):
     return masked if re.fullmatch(rb'[a-zA-Z0-9 .,!?]+',masked) else None
 
 
-def resolve(records, files, sources):
-    """Validate native run tags against exact bytes, independent of page text."""
+def source_lookup(sources):
+    """Index the original bytes once per revision, even for a long document."""
     lookup = {}
     for name, source in sources.items():
         revision = sha256(source).hexdigest()
@@ -172,7 +180,17 @@ def resolve(records, files, sources):
             elif prose := prose_row(literal):
                 lookup[name,i] = (prose, offset, revision)
             offset += len(line)
+    return lookup
+
+
+def resolve(records, files, sources):
+    return resolve_page(records, files, source_lookup(sources))
+
+
+def resolve_page(records, files, lookup):
+    """Validate native run tags against exact bytes, independent of page text."""
     candidates = {}
+    rows = set()
     for tag, row, col, y, end, *pairs in records:
         name = files.get(tag)
         if (name,row) not in lookup or col < 1 or not pairs or len(pairs)%2:
@@ -186,12 +204,15 @@ def resolve(records, files, sources):
         xs = pairs[1::2]+[end]
         if any(a>=b for a,b in zip(xs,xs[1:])):
             continue
+        rows.add((name,row))
         for j,c in enumerate(chars):
             key = (name,row,start+j)
             g = Glyph(name,revision,offset+start+j,c,xs[j]*SCALE,xs[j+1]*SCALE,y*SCALE)
             candidates[key] = None if key in candidates else g
     glyphs = []
     for (name,row),(line,_,_) in lookup.items():
+        if (name,row) not in rows:
+            continue
         for word in re.finditer(rb'\S+',line):
             group = [candidates.get((name,row,i)) for i in range(*word.span())]
             if all(group) and len({g.baseline for g in group})==1 and all(

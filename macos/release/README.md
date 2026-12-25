@@ -5,7 +5,7 @@ contains the following files. Choose the same version for all downloads.
 
 | Download | Contents |
 | --- | --- |
-| `InSituTeX-1.7.0-macOS-arm64.dmg` | Drag the app to Applications. The full MacTeX distribution is a separate prerequisite. |
+| `InSituTeX-<version>-macOS-arm64.dmg` | Drag the app to Applications. The full MacTeX distribution is a separate prerequisite. |
 | **Source code** (ZIP or tar.gz) | The complete tagged application source, including this directory and the engine patches. |
 | `InSituTeX-Engine-Source.tar.gz` | The TeXpresso tree at `e8df770`, patches and [engine notices](ENGINE-NOTICES.md). |
 | `InSituTeX-Runtime-Source.tar` | CPython, PyMuPDF, MuPDF with its third-party sources, and sources and build recipes for the shared libraries. |
@@ -19,7 +19,7 @@ and tar.gz directly from the tagged commit.
 
 Use an Apple Silicon Mac with macOS 26 or later, Apple's Command Line Tools,
 Homebrew in its standard Apple Silicon location, Python 3.10 or later and
-a full MacTeX installation. Start in a clean checkout of tag `v1.7.0`.
+a full MacTeX installation. Start in a clean checkout of the matching release tag.
 The release build uses the following native libraries.
 
 | Formula | Version | Formula | Version |
@@ -44,14 +44,64 @@ git clone https://github.com/let-def/texpresso.git upstream/texpresso
 bash macos/release/make-release.sh
 ```
 
-This command builds locally and prints the downloads directory. It never
-publishes. The scripts use SHA-256 checks for the downloaded archives and the
+The default build signs locally and prints the downloads directory. It does
+not contact Apple's notary service. Neither mode publishes to GitHub.
+The scripts use SHA-256 checks for the downloaded archives and the
 arm64 PyMuPDF wheel. The release uses CPython 3.14.5 and PyMuPDF 1.28.2.
 To rebuild PyMuPDF itself, extract its source archive, point
 `PYMUPDF_SETUP_MUPDF_BUILD` to the extracted MuPDF 1.28.2 source directory
 and follow its `setup.py` build instructions. To relink a modified version,
 update the wheel name and digest in `inputs.py` and `engines.sh`. Both the
 renderer and Python service use the same MuPDF library.
+
+## Developer ID and notarization
+
+These steps are for a maintainer distributing a new build. Use the scripts
+in the new checkout. The original v1.7.0 tag predates this option.
+
+1. With an active Apple Developer Program membership, open Xcode Settings
+   and select Apple Accounts. Select the paid team and use Manage
+   Certificates to add a [Developer ID Application certificate](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/)
+   if this Mac doesn't already have one with its private key. A disk image
+   uses the application certificate. No installer certificate is needed.
+2. Double-click **Set Up Signing.command** in this directory. The helper
+   finds the team and asks for the Apple Account email. Enter an
+   [app-specific password](https://support.apple.com/en-us/102654) only
+   at Apple's secure Terminal prompt. Apple's tool validates and stores
+   it in the Keychain profile `InSituTeX-<team ID>`. Wait for **Ready**
+   before closing setup. This confirms that Apple's service accepted a
+   second request using the saved login. If setup fails, check the message
+   above the closing prompt and run setup again. Keep passwords,
+   private keys and exported identities out of the repository and logs.
+   With multiple identities, set `INSITUTEX_SIGNING_IDENTITY` in Terminal
+   to the chosen 40-character fingerprint from
+   `security find-identity -v -p codesigning` and run the helper there.
+3. Before a new release, update both version fields in `macos/Info.plist`
+   and the source link in `experiments/incremental/live.html`. From the
+   repository root run `bash macos/release/make-release.sh --notarize`.
+   This sends two signed disk images to Apple. It stops on
+   missing credentials or failed checks without reverting to ad hoc signing.
+
+The release build signs nested native code first, then the app, using the
+same team, secure timestamps and Hardened Runtime. It verifies each file
+and tests the packaged editor before signing and submitting a private
+staging image. After Apple accepts that image, the script attaches the
+app's own ticket to the app so it stays with the bundle when copied.
+It then creates, signs and submits the final disk image. Only after Apple
+accepts this second image does the script attach its ticket. It checks
+both tickets, runs Gatekeeper and distribution checks, tests the editor
+from the read-only image and calculates the final download checksums.
+Only the files in `downloads` are release assets.
+
+If polling is interrupted, the staging folder contains a submission receipt.
+Run `python3 macos/release/signing.py notarize /absolute/path/to/image.dmg`
+for the unchanged signed image to resume. The receipt binds the Apple
+submission ID to the exact image and team. After resuming, repeat the
+mounted checks and run `source-assets.sh` before distributing anything.
+For Apple's workflow, see [Customizing the notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow).
+
+Run `python3 -m unittest discover -s macos/release -p test_signing.py` to
+exercise the signing decisions and failure paths without using an account.
 
 ## Individual stages
 
@@ -71,8 +121,8 @@ renderer and Python service use the same MuPDF library.
    other optional modules. It is intended only for the local editor.
 4. `macos/build.sh --release` builds the arm64 app. `bundle.py` installs
    only the runtime files, adjusts library references to relative paths,
-   checks architectures and deployment targets and signs the bundle ad hoc.
-   This developer build does not carry a Developer ID or Apple notarization.
+   checks architectures and deployment targets and signs the bundle.
+   Local builds use ad hoc signatures. Distribution builds use Developer ID.
 5. `disk-image.sh` creates and mounts a read-only disk image.
    `test-runtime.py` starts its service in a temporary home folder with
    only MacTeX and system tools in the search path. It checks single-file

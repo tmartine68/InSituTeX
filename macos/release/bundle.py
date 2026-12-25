@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import tarfile
+import signing
 
 ROOT = Path(__file__).resolve().parents[2]
 EDITOR = """live.py bridge.py checkpoint.py project.py prose.py bibliography.py captions.py
@@ -56,7 +57,7 @@ def relocate(app, python, executables):
         if options:
             subprocess.run(['install_name_tool', *options, path], check=True)
 
-def verify_and_sign(app):
+def verify_and_sign(app, signer=None):
     machos = []
     for path in app.rglob('*'):
         if path.is_symlink():
@@ -85,13 +86,7 @@ def verify_and_sign(app):
                 if candidate.is_relative_to(app) and candidate.is_file():
                     continue
             raise ValueError(f'Unresolved library {dep} for {path}')
-    for path in machos:
-        if path.parent == app/'Contents/MacOS':
-            continue
-        subprocess.run(['codesign','--force','--sign','-','--timestamp=none',path],
-                       check=True, stderr=subprocess.PIPE)
-    subprocess.run(['codesign','--force','--sign','-','--timestamp=none',app], check=True)
-    subprocess.run(['codesign','--verify','--deep','--strict',app], check=True)
+    signing.sign_app(app, machos, signer)
     print(f'Checked {len(machos)} arm64 binaries and their deployment targets, libraries and signatures.')
 
 def notices(dest, inputs, py, libraries):
@@ -118,7 +113,9 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     for name in ['app','inputs','python','engines','libraries']:
         parser.add_argument(name, type=lambda p:Path(p).resolve())
+    parser.add_argument('--identity', help='Developer ID Application certificate fingerprint')
     args = parser.parse_args()
+    signer = signing.identity(args.identity) if args.identity is not None else None
     res = args.app/'Contents/Resources'
     runtime = res/'runtime'
     if not (res/'desktop.js').is_file() or runtime.exists():
@@ -139,7 +136,7 @@ def main():
         executables.append(out)
     relocate(args.app, python, executables)
     notices(res/'Notices',args.inputs,args.python,args.libraries)
-    verify_and_sign(args.app)
+    verify_and_sign(args.app, signer)
 
 if __name__=='__main__':
     main()

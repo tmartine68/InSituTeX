@@ -122,7 +122,7 @@
 +  fz_sha256_update(&state, file->edit_data->data, file->edit_data->len);
 +  fz_sha256_final(&state, digest);
 +  int pages = send(page_count, ui->eng);
-+  if (pages <= 20)
++  if (pages <= 100) /* MAX_PAGES in bridge.py */
 +    for (int i = 0; i < pages; i++) {
 +      fz_display_list *dl = send(render_page, ui->eng, ps->ctx, i);
 +      publish_page(ps, ui, i, dl);

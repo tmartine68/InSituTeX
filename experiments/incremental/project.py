@@ -16,7 +16,7 @@ from zipfile import ZipFile
 import pymupdf
 
 from bibliography import auxiliary, prepare, tex_pass
-from bridge import MAIN
+from bridge import MAIN, check_page_count
 from equations import regions
 from checkpoint import Restart, supports
 from prose import compile_tags, map_prose
@@ -89,8 +89,7 @@ def collect(folder,diagnostic,root,files,previous,records,sync):
     targets = ('hits','equations','citations','captions','cells','figures')
     pages,frames = [],[]
     with pymupdf.open(output) as document:
-        if not 1<=len(document)<=60:
-            raise ValueError('Project mode supports 1 to 60 pages.')
+        check_page_count(len(document))
         for page in document:
             if max(page.rect.width,page.rect.height)>1500:
                 raise ValueError('Page too large for project mode.')

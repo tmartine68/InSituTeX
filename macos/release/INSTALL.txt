@@ -9,9 +9,6 @@ installation of MacTeX. Get MacTeX from https://tug.org/mactex/.
 3. Launch In Situ TeX from Applications. Use Settings (Command-comma)
    to check the TeX tools and packages.
 
-This experimental build has an ad hoc signature. It has not been signed
-with an Apple Developer ID or notarized by Apple. macOS may block opening
-it. Read Apple's guidance at https://support.apple.com/en-us/102445.
 Use only trusted documents. TeX can execute code. Keep backups and check
 the exported PDF before submitting a manuscript.
 

@@ -15,7 +15,7 @@ own window using AppKit, WebKit and a TeX engine. No account is required.
 
 ## Download for Mac
 
-[**Download In Situ TeX 1.7.0 for Apple Silicon**](https://github.com/tmartine68/InSituTeX/releases/download/v1.7.0/InSituTeX-1.7.0-macOS-arm64.dmg)
+[**Download In Situ TeX 1.7.1 for Apple Silicon**](https://github.com/tmartine68/InSituTeX/releases/download/v1.7.1/InSituTeX-1.7.1-macOS-arm64.dmg)
 · [All releases and source downloads](https://github.com/tmartine68/InSituTeX/releases)
 
 1. Use an Apple Silicon Mac with macOS 26 or later and a full
@@ -25,10 +25,9 @@ own window using AppKit, WebKit and a TeX engine. No account is required.
    includes the editor, its Python runtime and its incremental TeX engines.
    You can use it without Homebrew, Xcode or a copy of this repository.
 
-This experimental build has an ad hoc signature and has not been notarized
-by Apple. macOS may block the first launch. Review
-[Apple’s guidance](https://support.apple.com/en-us/102445) before deciding
-whether to open it. Each release includes SHA-256 checksums.
+The 1.7.1 app and disk image are signed with Developer ID and notarized by
+Apple. macOS may still ask you to confirm the first launch of a downloaded
+app. The release includes SHA-256 checksums and corresponding source.
 
 ## Try it
 
@@ -144,9 +143,10 @@ service on `127.0.0.1:8768` and loads the current editor from the checkout.
 - Single-file editing uses a modified TeXpresso engine. Multi-file editing
   checks its incremental output against a clean XeLaTeX rendering before
   reusing compiler state. Some changes require a full build.
-- The current limits are 20 pages for a single file and 60 pages in project
-  mode. Unusual macros, generated text and complex layouts may require
-  source editing. Verify the final PDF with your usual LaTeX toolchain.
+- In Situ TeX supports up to **100 typeset pages** for single-file and
+  multi-file documents. Unusual macros, generated text
+  and complex layouts may require source editing. Verify the final PDF
+  with your usual LaTeX toolchain.
 - The [original PageTeX prototype](latex-word-prototype/) and
   [research notes](FINDINGS.md) document the earlier feasibility work.
   Existing PageTeX style commands remain readable.

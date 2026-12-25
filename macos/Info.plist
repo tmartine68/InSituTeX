@@ -16,9 +16,9 @@
     <key>CFBundleIconFile</key>
     <string>In Situ TeX.icns</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.7.0</string>
+    <string>1.7.1</string>
     <key>CFBundleVersion</key>
-    <string>9</string>
+    <string>10</string>
     <key>NSHumanReadableCopyright</key>
     <string>In Situ TeX contributors · GNU AGPLv3 · Provided without warranty</string>
     <key>NSHighResolutionCapable</key>

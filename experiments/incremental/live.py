@@ -18,7 +18,8 @@ import time
 from checkpoint import Session
 from equations import regions
 from project import archive, unpack, render_project
-from bridge import BUILD, CACHE, Engine, MAIN, ROOT, RUNTIME, format_cache, resolve
+from bridge import (BUILD, CACHE, Engine, MAIN, ROOT, RUNTIME, check_page_count,
+                    format_cache, resolve_page, source_lookup)
 
 HERE = Path(__file__).resolve().parent
 SAMPLE = ROOT / 'latex-word-prototype/sample.tex'
@@ -45,7 +46,8 @@ def delta(old, new):
 
 
 def pages_for(raw, frames, files, directory):
-    candidates = [resolve(frame.get('pagetex', []), files, {MAIN: raw}) for frame in frames]
+    lookup = source_lookup({MAIN: raw})
+    candidates = [resolve_page(frame.get('pagetex', []), files, lookup) for frame in frames]
     occurrences = Counter(g.byte for page in candidates for g in page)
     # Convert source byte positions to UTF-16 for the browser once per revision.
     units = {}
@@ -166,9 +168,8 @@ class Live(Engine):
                     raise ValueError('Source revision mismatch. Reapply the source.')
                 if errors:
                     raise ValueError('\n'.join(errors)[:1200])
-                if m[2] > 20:
-                    raise ValueError('This demo supports up to 20 pages.')
-                if not m[2] or any('raster' not in frames[i] for i in range(m[2])):
+                check_page_count(m[2])
+                if any('raster' not in frames[i] for i in range(m[2])):
                     raise ValueError('No complete page was produced. Check the LaTeX source.')
                 pages = pages_for(raw,[frames[i] for i in range(m[2])],self.files,self.dir)
                 self.source = source
