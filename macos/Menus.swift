@@ -22,6 +22,10 @@ extension Editor: NSMenuItemValidation {
         let app = menu(editorName)
         item(app, "About \(editorName)", "", #selector(NSApplication.orderFrontStandardAboutPanel(_:)))
         app.addItem(.separator())
+        let preferences = app.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",")
+        preferences.target = self
+        preferences.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
+        app.addItem(.separator())
         item(app, "Hide \(editorName)", "h", #selector(NSApplication.hide(_:)))
         item(app, "Show All", "", #selector(NSApplication.unhideAllApplications(_:)))
         app.addItem(.separator())
@@ -59,21 +63,46 @@ extension Editor: NSMenuItemValidation {
         let windows = menu("Window")
         item(windows, "Minimize", "m", #selector(NSWindow.performMiniaturize(_:)))
         item(windows, "Zoom", "", #selector(NSWindow.performZoom(_:)))
+        let help = menu("Help")
+        let source = help.addItem(withTitle: "Source Code and License…", action: #selector(showSource), keyEquivalent: "")
+        source.target = self
         NSApp.windowsMenu = windows
         NSApp.mainMenu = bar
+    }
+
+    @objc private func showSource() {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        let base = "https://github.com/tmartine68/InSituTeX"
+        let panel = NSAlert()
+        panel.messageText = "In Situ TeX \(version)"
+        panel.informativeText = "You can share and modify In Situ TeX under the GNU Affero General Public License, version 3. It comes without warranty. The release includes the corresponding source and build instructions."
+        panel.addButton(withTitle: "View Release and Source")
+        panel.addButton(withTitle: "Close")
+        panel.addButton(withTitle: "View License")
+        let choice = panel.runModal()
+        if choice == .alertFirstButtonReturn {
+            NSWorkspace.shared.open(URL(string: base + "/releases/tag/v" + version)!)
+        } else if choice == .alertThirdButtonReturn {
+            let local = Bundle.main.resourceURL!.appendingPathComponent("Notices/LICENSE")
+            NSWorkspace.shared.open(FileManager.default.fileExists(atPath: local.path)
+                                    ? local : URL(string: base + "/blob/main/LICENSE")!)
+        }
     }
 
     // Let native panels and WebKit text fields keep their own selection,
     // clipboard and undo stack. Page edits use the source transaction history.
     private func useResponder(_ id: String) -> Bool {
-        (field || window.attachedSheet != nil) &&
+        (field || window.attachedSheet != nil || settings?.window?.isKeyWindow == true ||
+            settings?.window?.attachedSheet != nil) &&
             ["copy","cut","paste","selectAll","undo","redo"].contains(id)
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         guard let id = item.representedObject as? String else { return true }
+        guard settings?.applying != true else { return false }
         if useResponder(id) { return true }
-        guard ready, window.attachedSheet == nil, id != "selectAll" else { return false }
+        guard ready, settings?.window?.isKeyWindow != true, settings?.window?.attachedSheet == nil,
+              window.attachedSheet == nil, id != "selectAll" else { return false }
         return !dialog && !disabled.contains(id)
     }
 

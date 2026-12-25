@@ -18,10 +18,17 @@ import time
 from checkpoint import Session
 from equations import regions
 from project import archive, unpack, render_project
-from bridge import BUILD, CACHE, Engine, MAIN, ROOT, resolve
+from bridge import BUILD, CACHE, Engine, MAIN, ROOT, RUNTIME, format_cache, resolve
 
 HERE = Path(__file__).resolve().parent
 SAMPLE = ROOT / 'latex-word-prototype/sample.tex'
+
+
+def editor_port():
+    port = os.environ.get('INSITUTEX_PORT','8768')
+    if not re.fullmatch(r'[1-9][0-9]{0,4}',port) or int(port)>65535:
+        raise ValueError('Expected INSITUTEX_PORT between 1 and 65535.')
+    return int(port)
 
 
 def delta(old, new):
@@ -85,13 +92,18 @@ class Live(Engine):
     """One serialized engine. Every browser request supplies its complete source."""
     proc = None
 
+    def path(self, file):
+        # TeXpresso switches to the directory containing its virtual document.
+        # Keep both the initial open and subsequent changes out of the app bundle.
+        return str(self.dir/file)
+
     def start(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='pagetex-')
-        self.dir = Path(self.tmp.name)
+        self.dir = Path(self.tmp.name).resolve()
         self.files = {}
         self.sequence = 0
         self.queue = Queue()
-        env = dict(os.environ, SDL_VIDEODRIVER='dummy', XDG_CACHE_HOME=str(CACHE),
+        env = dict(os.environ, SDL_VIDEODRIVER='dummy', XDG_CACHE_HOME=format_cache(CACHE),
                    PAGETEX_DIR=str(self.dir))
         self.proc = subprocess.Popen([BUILD/'browser','-texlive','-json','-stream',self.path(MAIN)],
             env=env,cwd=self.dir,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
@@ -205,6 +217,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Cache-Control','no-store')
         self.send_header('Content-Length',str(len(data)))
         self.send_header('X-Frame-Options','DENY')
+        if self.command=='GET' and self.path=='/':
+            if RUNTIME is not None:
+                self.send_header('X-InSituTeX-Runtime',RUNTIME)
+            if lock.locked():
+                self.send_header('X-InSituTeX-Busy','1')
         self.end_headers()
         self.wfile.write(data)
 
@@ -255,7 +272,9 @@ class Handler(BaseHTTPRequestHandler):
             if self.path=='/archive' or n>=500000:
                 raise ValueError('Expected a project or a single file smaller than 500 KB.')
             if self.path=='/pdf':
-                return self.reply(export_pdf(source),'application/pdf')
+                with lock:
+                    pdf=export_pdf(source)
+                return self.reply(pdf,'application/pdf')
             with lock:
                 try:
                     project_session.close()
@@ -275,6 +294,6 @@ if __name__=='__main__':
         raise SystemExit
     signal.signal(signal.SIGTERM,stop)
     atexit.register(project_session.close)
-    with LocalServer(('127.0.0.1',8768),Handler) as http:
-        print('In Situ TeX at http://127.0.0.1:8768/ • trusted local documents only',flush=True)
+    with LocalServer(('127.0.0.1',editor_port()),Handler) as http:
+        print(f'In Situ TeX at http://127.0.0.1:{http.server_port}/ • trusted local documents only',flush=True)
         http.serve_forever()

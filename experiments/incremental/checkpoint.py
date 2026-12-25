@@ -10,12 +10,14 @@ import tempfile
 import time
 
 from bibliography import auxiliary, bib_inputs, run_bibtex
+from bridge import CACHE_ROOT, ENGINES, format_cache
 from captions import caption_ranges
 from cells import scan_cells
 from prose import literals, style_environments, tagged_files
 
-BUILD = Path(__file__).resolve().parents[2]/'.local/project-txp'
+BUILD = ENGINES/'project-txp'
 ENGINE = BUILD/'build/texpresso-xetex'
+CACHE = CACHE_ROOT/'project' if CACHE_ROOT else BUILD/'cache'
 BEGIN = rb'\begin{document}'
 
 
@@ -170,7 +172,7 @@ class Chain:
         self.sock.settimeout(12)
         with child:
             fd = child.fileno()
-            env = dict(os.environ, XDG_CACHE_HOME=str(BUILD/'cache'),
+            env = dict(os.environ, XDG_CACHE_HOME=format_cache(CACHE, self.folder.name),
                        PAGETEX_FD=str(fd), PAGETEX_FILES='\n'.join(self.names),
                        PAGETEX_BEGIN=str(self.preamble))
             self.proc = subprocess.Popen([ENGINE,'-texlive',self.root],cwd=self.folder,env=env,

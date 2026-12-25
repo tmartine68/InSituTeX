@@ -83,6 +83,7 @@ textarea,#sourceMirror,#sourceMeasure{padding:12px;font:13px/1.65 ui-monospace,m
 #sourceEditor:has(.sourceRange) #source:read-write::selection{background:transparent}
 #sourceMirror .sourceCaret{position:absolute;width:2px;transform:translateX(-1px);background:#0065cb}
 #applySource{background:var(--green);color:white}
+footer a{color:inherit;white-space:nowrap}
 footer{height:33px;gap:16px;padding:0 22px;color:var(--muted);font-size:12px;border-top:1px solid var(--edge);background:white}
 #notice{position:fixed;bottom:46px;left:50%;transform:translateX(-50%);max-width:min(680px,90vw);max-height:24vh;overflow:auto;padding:12px 18px;background:#183b39;color:white;box-shadow:0 4px 16px #24384222;border-radius:8px;white-space:pre-wrap;z-index:4}
 body[data-state=error] #notice{background:#822f22}
@@ -409,7 +410,7 @@ body.starting > :not(#startup){display:none}
 <button id="applySource">Apply source edits</button>
 </aside>
 </main>
-<footer><span id="count"></span><span id="hint">Drag or use Shift + arrows to select. Right-click or use Edit to cut and copy.</span><span class="spacer"></span><span class="optional" id="engineName">TeXpresso · Local · Trusted files only</span></footer>
+<footer><span id="count"></span><span id="hint">Drag or use Shift + arrows to select. Right-click or use Edit to cut and copy.</span><span class="spacer"></span><span class="optional" id="engineName">TeXpresso · Local · Trusted files only</span><a id="releaseSource" href="https://github.com/tmartine68/InSituTeX/releases/tag/v1.7.0" target="_blank" rel="noopener noreferrer">Source (AGPLv3)</a></footer>
 <div id="notice" role="alert" hidden></div>
 <script src="/heading-styles.js"></script>
 <script src="/scroll-sync.js"></script>

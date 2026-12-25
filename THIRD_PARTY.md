@@ -1,7 +1,26 @@
 # Third-party notices
 
-These notices cover upstream material in the patches and identify separately
-installed dependencies. They grant no license to original In Situ TeX code.
+Original In Situ TeX code is licensed under the [GNU AGPL version 3](LICENSE).
+Third-party components retain their respective licenses. The changes to
+TeXpresso made in December 2026 add character mapping, a page renderer
+and incremental checkpoints for multi-file editing.
+
+## Mac release
+
+The [release downloads](https://github.com/tmartine68/InSituTeX/releases)
+include the application source, the exact engine source with patches,
+and the runtime library sources with build recipes. See the
+[rebuild instructions](macos/release/README.md) and
+[engine notices](macos/release/ENGINE-NOTICES.md).
+
+The Apple Silicon app bundles CPython 3.14.5 under the Python Software
+Foundation license, PyMuPDF and MuPDF 1.28.2 under AGPLv3, and shared
+libraries for rendering, fonts, text processing and compression. Portions
+of this software are copyright © 2026 The FreeType Project
+(www.freetype.org). All rights reserved. See the app's
+`Contents/Resources/Notices` directory for individual licenses and credits.
+The distribution build adjusts library search paths and signs the local
+copies. It loads MacTeX separately from the user's TeX installation.
 
 ## TeXpresso and Tectonic
 
@@ -86,12 +105,12 @@ use or other dealings in this Software without prior written
 authorization from the copyright holder.
 ```
 
-## Separately installed software
+## Dependencies and research references
 
 - The renderer links [MuPDF](https://mupdf.com/). The Python backend imports
   [PyMuPDF](https://github.com/pymupdf/PyMuPDF). Artifex offers
   [AGPLv3 and commercial licensing](https://artifex.com/licensing).
-  Review the applicable terms before distributing a build or hosting a service.
+  This project uses the AGPLv3 option.
 - See [TeXpresso's build instructions](https://github.com/let-def/texpresso/blob/e8df7709077b2f86f6e16e6c86ceefb86de06f8d/INSTALL.md) for native
   libraries, including SDL2. [TeX Live](https://tug.org/texlive/) supplies
   TeX programs, packages and fonts under their own terms.

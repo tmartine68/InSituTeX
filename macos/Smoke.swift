@@ -117,6 +117,212 @@ import WebKit
     print("In Situ TeX passed naming, sample render, click, typing, Edit menu, source and equation checks.")
 }
 
+@MainActor func checkStartupRecovery(_ app: Editor) async throws {
+    guard let panel = app.settings else { throw CocoaError(.fileReadUnknown) }
+    for _ in 0..<150 where panel.checking { try await Task.sleep(nanoseconds: 50_000_000) }
+    guard !panel.applyButton.isEnabled, panel.texBinField.stringValue == "invalid",
+          !app.ready else { throw CocoaError(.fileReadUnknown) }
+    panel.resetButton.performClick(nil)
+    for _ in 0..<150 where panel.checking { try await Task.sleep(nanoseconds: 50_000_000) }
+    guard panel.applyButton.isEnabled else { throw CocoaError(.fileReadUnknown) }
+    panel.applyButton.performClick(nil)
+    for _ in 0..<300 where app.settings != nil { try await Task.sleep(nanoseconds: 50_000_000) }
+    guard app.settings == nil, ToolPaths.load() == ToolPaths() else { throw CocoaError(.fileReadUnknown) }
+    print("Passed startup recovery with a missing TeX installation.")
+}
+
+// The installer test uses the normal native controls with two local stand-ins.
+// Neither script invokes the actual package manager or accesses the network.
+private func makePackageTools(_ directory: String, copying tools: ResolvedTools) throws {
+    let files = FileManager.default
+    for tool in ["xetex", "xelatex", "xdvipdfmx", "bibtex"] {
+        try files.createSymbolicLink(atPath: directory + "/" + tool, withDestinationPath: tools.texBin + "/" + tool)
+    }
+    func script(_ name: String, _ body: String) throws {
+        let path = directory + "/" + name
+        let preamble = "#!/bin/sh\nset -eu\ntree=\"$(dirname \"$0\")/texmf\"\n"
+        try (preamble + body).write(toFile: path, atomically: true, encoding: .utf8)
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path)
+    }
+    try script("kpsewhich", #"""
+        missing=0
+        for arg do
+          case "$arg" in
+            *TEXMFHOME) echo "$tree"; exit 0 ;;
+            -*) continue ;;
+            another-missing-999.sty) missing=$((missing+1)); continue ;;
+            missing-smoke-test-999.sty|supertabular.sty) test -f "$tree/$arg" || { missing=$((missing+1)); continue; } ;;
+          esac
+          echo "$tree/$arg"
+        done
+        exit "$missing"
+        """#)
+    try script("tlmgr", #"""
+        case " $* " in
+          *" --version "*) echo 'TeX Live (https://tug.org/texlive) version 2025' ;;
+          *" search "*)
+            case "$*" in *multirow*|*todonotes*) exit 1 ;; *supertabular*) ;; *) exit 1 ;; esac
+            echo 'tlmgr: package repository https://example.invalid (verified)'
+            echo '{"files":{"test-provider":["texmf-dist/tex/latex/foo/missing-smoke-test-999.sty"],"supertabular":["texmf-dist/tex/latex/supertabular/supertabular.sty"]},"packages":{}}' ;;
+          *" --usertree $tree "*"init-usertree "*)
+            mkdir -p "$tree/tlpkg"
+            touch "$tree/tlpkg/texlive.tlpdb" ;;
+          *" install supertabular test-provider ")
+            case " $* " in *" --usermode "*) ;; *) exit 1 ;; esac
+            case " $* " in *" --usertree $tree "*) ;; *) exit 1 ;; esac
+            test -f "$tree/tlpkg/texlive.tlpdb"
+            touch "$tree/missing-smoke-test-999.sty" "$tree/supertabular.sty" ;;
+          *) exit 1 ;;
+        esac
+        """#)
+}
+
+@MainActor func checkSettings(_ app: Editor) async throws {
+    func failure(_ reason: String) -> NSError {
+        NSError(domain: "InSituTeXSmoke", code: 4, userInfo: [NSLocalizedDescriptionKey: reason])
+    }
+    func wait(_ label: String, _ matches: () async throws -> Bool) async throws {
+        for _ in 0..<400 {
+            if try await matches() { return }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        throw failure("Failed \(label). \(app.settings?.statusLabel.stringValue ?? "")")
+    }
+    try await Task.detached { try testToolPaths() }.value
+    guard let gear = app.settingsItem?.button, let menu = NSApp.mainMenu?.items.first?.submenu,
+          let entry = menu.item(withTitle: "Settings…"), entry.keyEquivalent == "," else {
+        throw failure("Missing Settings command")
+    }
+    gear.performClick(nil)
+    try await wait("menu bar gear") { app.settings?.checking == false }
+    guard let panel = app.settings, panel.applyButton.isEnabled,
+          panel.installButton.isHidden || !panel.installButton.isEnabled else { throw failure("Missing automatic paths") }
+    func capture(_ window: NSWindow?, _ name: String) throws {
+        guard let content = window?.contentView else { throw failure("Missing Settings view") }
+        content.wantsLayer = true
+        content.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        content.layoutSubtreeIfNeeded()
+        if let bitmap = content.bitmapImageRepForCachingDisplay(in: content.bounds) {
+            content.cacheDisplay(in: content.bounds, to: bitmap)
+            try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: ".local/" + name))
+        }
+    }
+    try capture(panel.window, "settings.png")
+    panel.texBinField.stringValue = "relative/bin"
+    panel.checkButton.performClick(nil)
+    try await wait("invalid path") {
+        !panel.checking && !panel.applyButton.isEnabled && (panel.installButton.isHidden || !panel.installButton.isEnabled)
+    }
+    panel.resetButton.performClick(nil)
+    try await wait("reset to automatic") { !panel.checking && panel.applyButton.isEnabled }
+    panel.rootField.stringValue = "discard this"
+    panel.cancelButton.performClick(nil)
+    guard app.settings == nil, ToolPaths.load() == ToolPaths() else { throw failure("Cancel changed the paths") }
+
+    // Change the actual running service through the gear in the document.
+    // Keep a source draft and an undoable page edit across both restarts.
+    let auto = ToolPaths().resolve()
+    let directory = auto.root + "/.local/Smoke TeX " + UUID().uuidString
+    try FileManager.default.createSymbolicLink(atPath: directory, withDestinationPath: auto.texBin)
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let web = app.web!
+    _ = try await web.evaluateJavaScript("change(sample.replace('molecule','small molecule'))")
+    try await wait("test change") {
+        try await web.evaluateJavaScript("rendered===revision && !inFlight") as? Bool == true
+    }
+    _ = try await web.evaluateJavaScript("""
+        if ($('sourcePanel').hidden) $('sourceToggle').click();
+        input.value += '\\n\\\\usepackage{graphicx,missing-smoke-test-999,another-missing-999}\\n% \\\\usepackage{ignorecomment}\\n% unsaved draft';
+        input.dispatchEvent(new Event('input'));
+        $('toolSettings').click()
+        """)
+    try await wait("toolbar gear") { app.settings?.checking == false }
+    guard let custom = app.settings, custom.rows.contains(where: { $0.name == "graphicx.sty" && $0.ok }),
+          custom.rows.contains(where: { $0.name == "missing-smoke-test-999.sty" && !$0.ok }),
+          !custom.rows.contains(where: { $0.name == "ignorecomment.sty" }),
+          custom.applyButton.isEnabled else { throw failure("Document package checks failed") }
+    let fixture = auto.root + "/.local/Smoke Packages " + UUID().uuidString
+    try FileManager.default.createDirectory(atPath: fixture, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(atPath: fixture) }
+    try makePackageTools(fixture, copying: auto)
+    custom.texBinField.stringValue = fixture
+    custom.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: custom.texBinField))
+    try await wait("path preview") { !custom.checking && custom.checkButton.isEnabled }
+    guard !custom.installButton.isEnabled || custom.installButton.isHidden else { throw failure("Stale installer action") }
+    custom.checkButton.performClick(nil)
+    try await wait("package check") { !custom.checking && custom.installButton.isEnabled && !custom.installButton.isHidden }
+    // These packages are checked even though the draft never requests them.
+    guard try await web.evaluateJavaScript("!input.value.includes('supertabular')") as? Bool == true,
+          custom.rows.contains(where: { $0.name == "supertabular.sty" && !$0.ok }),
+          custom.rows.contains(where: { $0.name == "multirow.sty" && $0.ok }),
+          custom.rows.contains(where: { $0.name == "todonotes.sty" && $0.ok })
+    else { throw failure("Expected built-in package checks independent of the manuscript") }
+    try capture(custom.window, "settings-missing.png")
+
+    func findButton(_ title: String, in view: NSView?) -> NSButton? {
+        if let button = view as? NSButton, button.title == title { return button }
+        for child in view?.subviews ?? [] {
+            if let button = findButton(title, in: child) { return button }
+        }
+        return nil
+    }
+    for action in ["Cancel", "Install"] {
+        guard custom.texBinField.stringValue == fixture,
+              custom.rows.contains(where: { $0.name == "kpsewhich" && $0.detail == fixture + "/kpsewhich" }),
+              custom.installButton.isEnabled else { throw failure("Expected isolated package tools") }
+        custom.installButton.performClick(nil)
+        try await wait("package confirmation") {
+            findButton(action, in: custom.window?.attachedSheet?.contentView)?.isEnabled == true
+        }
+        guard !FileManager.default.fileExists(atPath: fixture + "/texmf"),
+              let button = findButton(action, in: custom.window?.attachedSheet?.contentView)
+        else { throw failure("Package installation began before confirmation") }
+        guard findButton("supertabular   •   supertabular.sty", in: custom.window?.attachedSheet?.contentView)?.state == .on
+        else { throw failure("Missing supertabular installation choice") }
+        if action == "Cancel" { try capture(custom.window?.attachedSheet, "settings-review.png") }
+        button.performClick(nil)
+        try await wait("package " + action) {
+            custom.window?.attachedSheet == nil && !custom.applying && !custom.checking
+        }
+        let installed = action == "Install"
+        guard FileManager.default.fileExists(atPath: fixture + "/texmf/missing-smoke-test-999.sty") == installed,
+              FileManager.default.fileExists(atPath: fixture + "/texmf/supertabular.sty") == installed,
+              custom.rows.contains(where: { $0.name == "supertabular.sty" && $0.ok == installed }),
+              custom.rows.contains(where: { $0.name == "missing-smoke-test-999.sty" && $0.ok == installed }),
+              custom.rows.contains(where: { $0.name == "another-missing-999.sty" && !$0.ok }),
+              custom.applyButton.isEnabled else { throw failure("Incorrect package state after " + action) }
+    }
+    print("Passed package confirmation, cancellation, provider-only install and automatic recheck with local fixtures.")
+    custom.texBinField.stringValue = directory
+    custom.applyButton.performClick(nil)
+    try await wait("activate custom TeX path") { app.settings == nil }
+    guard ToolPaths.load().texBin == directory else { throw failure("Custom path was not saved") }
+    try await wait("render under new path") {
+        try await web.evaluateJavaScript("""
+            rendered===revision && !inFlight && !document.body.inert && draft() &&
+            input.value.endsWith('% unsaved draft') && doc.source.includes('small molecule')
+            """) as? Bool == true
+    }
+    menu.performActionForItem(at: menu.index(of: entry))
+    try await wait("settings shortcut") { app.settings?.checking == false }
+    guard let restored = app.settings, restored.texBinField.stringValue == directory else {
+        throw failure("Saved TeX path did not reopen")
+    }
+    restored.resetButton.performClick(nil)
+    try await wait("automatic check") { !restored.checking && restored.applyButton.isEnabled }
+    restored.applyButton.performClick(nil)
+    try await wait("restore automatic service") { app.settings == nil }
+    try await wait("re-render after reset") {
+        try await web.evaluateJavaScript("rendered===revision && !inFlight && draft()") as? Bool == true
+    }
+    guard ToolPaths.load() == ToolPaths() else { throw failure("Automatic paths were not restored") }
+    _ = try await web.evaluateJavaScript("input.value=doc.source; $('sourceToggle').click(); undo()")
+    try await wait("undo after settings change") {
+        try await web.evaluateJavaScript("doc.source===sample && rendered===revision && !inFlight") as? Bool == true
+    }
+    print("Passed native Settings, invalid paths, Cancel, custom service, reset, draft and undo preservation.")
+}
+
 // Exercise the real menu, file inputs, WK message replies and atomic writes.
 // Substitute choices only for the affirmative file dialogs, keeping every
 // test destination in a new temporary folder inside the project.

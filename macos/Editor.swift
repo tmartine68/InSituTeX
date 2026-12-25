@@ -17,12 +17,25 @@ final class Editor: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
     private var selectedFiles: [URL] = []
     private var selectedFolder: URL?
     private var mayReopen = true
+    private(set) var settings: SettingsController?
+    private(set) var settingsItem: NSStatusItem?
+    private var activeTools: ResolvedTools?
+    private var starting = true
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         #if INSITUTEX_SMOKE
-        if !verifyRelaunch { LastDocument.clearTestHistory() }
+        if !verifyRelaunch {
+            LastDocument.clearTestHistory()
+            ToolPaths(texBin: testRecovery ? "invalid" : "").save()
+        }
         #endif
         installMenus()
+        let gear = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        gear.button?.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: "In Situ TeX Settings")
+        gear.button?.toolTip = "In Situ TeX Settings"
+        gear.button?.target = self
+        gear.button?.action = #selector(showSettings)
+        settingsItem = gear
         window.delegate = self
         window.title = editorName
         window.minSize = NSSize(width: 760, height: 530)
@@ -32,12 +45,68 @@ final class Editor: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
         window.setFrameAutosaveName("PageTeX Editor") // Keep the existing window position.
         Task {
             do {
-                try await ensureServer()
+                activeTools = try await ensureServer()
                 try showEditor()
             } catch {
+                starting = false
                 failed(error)
             }
         }
+    }
+
+    @objc func showSettings() {
+        guard !starting, window.attachedSheet == nil else { return }
+        presentSettings()
+    }
+
+    private func presentSettings(problem: String? = nil) {
+        NSApp.activate()
+        if let settings {
+            settings.window?.makeKeyAndOrderFront(nil)
+            return
+        }
+        let controller = SettingsController(paths: ToolPaths.load(), problem: problem,
+            loadPackages: { [weak self] in
+                guard let self, self.ready, !self.closing else { return [] }
+                let names = try? await self.web.evaluateJavaScript("window.pageTeXDesktop.packageNames()")
+                return names as? [String] ?? []
+            },
+            apply: { [weak self] paths, tools in
+                guard let self else { return }
+                try await self.applyTools(tools)
+                paths.save()
+                self.settings = nil
+            }, cancelled: { [weak self] in
+                guard let self else { return }
+                self.settings = nil
+                if !self.ready { NSApp.terminate(nil) }
+            })
+        settings = controller
+        controller.window?.center()
+        controller.showWindow(nil)
+        controller.window?.makeKeyAndOrderFront(nil)
+    }
+
+    private func applyTools(_ tools: ResolvedTools) async throws {
+        if !ready {
+            activeTools = try await ensureServer(tools, previous: activeTools)
+            try showEditor()
+            return
+        }
+        // Keep the loaded WebKit document (including drafts and undo history)
+        // alive. Never switch the service in the middle of an editor action.
+        guard window.attachedSheet == nil, !dialog,
+              try await web.evaluateJavaScript("window.pageTeXDesktop.beginSettingsChange()") as? Bool == true else {
+            throw LaunchError("Finish the current action or wait for typesetting, then click Apply again.")
+        }
+        do {
+            activeTools = try await ensureServer(tools, previous: activeTools)
+        } catch {
+            _ = try? await web.evaluateJavaScript("window.pageTeXDesktop.endSettingsChange(false)")
+            throw error
+        }
+        _ = try await web.evaluateJavaScript("window.pageTeXDesktop.endSettingsChange(true)")
+        window.makeKeyAndOrderFront(nil)
     }
 
     private func showEditor() throws {
@@ -69,6 +138,7 @@ final class Editor: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        starting = false
         ready = true
         #if INSITUTEX_SMOKE
         guard !testing else { return }
@@ -80,6 +150,7 @@ final class Editor: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
                     LastDocument.clearTestHistory()
                 } else {
                     try await runSmoke(webView, window)
+                    try await checkSettings(self)
                     try await checkFilePanels(self)
                 }
                 exit(0)
@@ -97,9 +168,25 @@ final class Editor: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
                  withError error: Error) { failed(error) }
 
     private func failed(_ error: Error) {
+        starting = false
         #if INSITUTEX_SMOKE
+        if testRecovery && !ready && ToolPaths.load().texBin == "invalid" {
+            presentSettings(problem: error.localizedDescription)
+            Task {
+                do { try await checkStartupRecovery(self) }
+                catch {
+                    FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+                    exit(1)
+                }
+            }
+            return
+        }
         FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
         #else
+        if !ready {
+            presentSettings(problem: error.localizedDescription)
+            return
+        }
         let alert = NSAlert()
         alert.messageText = "Couldn’t load the editor"
         alert.informativeText = error.localizedDescription
@@ -111,7 +198,7 @@ final class Editor: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
     }
 
     private func canClose() -> Bool {
-        guard window.attachedSheet == nil else { return false }
+        guard window.attachedSheet == nil, settings?.applying != true else { return false }
         guard window.isDocumentEdited || dialog else { return true }
         let alert = NSAlert()
         alert.messageText = "Discard changes to \(window.title)?"
@@ -122,7 +209,10 @@ final class Editor: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool { canClose() }
-    func windowWillClose(_ notification: Notification) { closing = true }
+    func windowWillClose(_ notification: Notification) {
+        closing = true
+        settings?.close()
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         closing || canClose() ? .terminateNow : .terminateCancel
@@ -169,6 +259,7 @@ final class Editor: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
     #if INSITUTEX_SMOKE
     var testChoice: ((NSSavePanel) -> [URL]?)?
     private let verifyRelaunch = CommandLine.arguments.contains("--verify-relaunch")
+    private let testRecovery = CommandLine.arguments.contains("--test-recovery")
     private var testing = false
     func restartForSmoke() throws {
         web.configuration.userContentController.removeScriptMessageHandler(forName: "pageTeX")
@@ -197,6 +288,10 @@ final class Editor: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
         guard message.frameInfo.isMainFrame, message.webView === web, web.url == editorURL,
               let request = message.body as? [String: Any] else {
             return replyHandler(nil, "Invalid editor request.")
+        }
+        if request["settings"] as? Bool == true {
+            showSettings()
+            return replyHandler(true, nil)
         }
         if request["reopen"] as? Bool == true && mayReopen {
             mayReopen = false

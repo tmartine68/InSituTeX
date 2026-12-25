@@ -1,0 +1,21 @@
+In Situ TeX for Apple Silicon
+=============================
+
+You need an Apple Silicon Mac running macOS 26 or later and a full
+installation of MacTeX. Get MacTeX from https://tug.org/mactex/.
+
+1. Drag In Situ TeX to Applications.
+2. Eject this disk image.
+3. Launch In Situ TeX from Applications. Use Settings (Command-comma)
+   to check the TeX tools and packages.
+
+This experimental build has an ad hoc signature. It has not been signed
+with an Apple Developer ID or notarized by Apple. macOS may block opening
+it. Read Apple's guidance at https://support.apple.com/en-us/102445.
+Use only trusted documents. TeX can execute code. Keep backups and check
+the exported PDF before submitting a manuscript.
+
+In Situ TeX contributors, 2026. GNU AGPL version 3. No warranty.
+See Help > Source Code and License or visit
+https://github.com/tmartine68/InSituTeX/releases for corresponding source.
+License texts and credits are inside the app in Contents/Resources/Notices.

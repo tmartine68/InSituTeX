@@ -12,11 +12,49 @@ import subprocess
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
-BUILD = ROOT / '.local/tagged-txp/build'
 ORIGINAL = ROOT / 'upstream/texpresso/build'
-CACHE = ORIGINAL / 'cache'
 MAIN = 'paper.tex'
 SCALE = 72 / (72.27 * 65536)
+
+
+def launcher_path(name):
+    """Never resolve an executable or cache relative to a document folder."""
+    value = os.environ.get(name)
+    if value is None:
+        return None
+    path = Path(value)
+    if not path.is_absolute():
+        raise ValueError(f'{name} must be an absolute path.')
+    return path
+
+
+ENGINES = launcher_path('INSITUTEX_ENGINES') or ROOT / '.local'
+CACHE_ROOT = launcher_path('INSITUTEX_CACHE')
+BUILD = ENGINES / 'tagged-txp/build'
+CACHE = CACHE_ROOT / 'tagged' if CACHE_ROOT else ORIGINAL / 'cache'
+
+
+def runtime_fingerprint():
+    """Only the desktop launcher supplies this opaque cache and readiness key."""
+    value = os.environ.get('INSITUTEX_RUNTIME')
+    if value is not None and not re.fullmatch(r'[0-9a-f]{64}',value):
+        raise ValueError('Invalid INSITUTEX_RUNTIME fingerprint.')
+    return value
+
+
+RUNTIME = runtime_fingerprint()
+
+
+def format_cache(base, worker=None):
+    # Keep the build-time defaults for standalone runs. A new TeX distribution
+    # must generate its own format. Concurrent checkpoint engines cannot safely
+    # create the same .fmt and .deps files on the first run.
+    if RUNTIME is not None:
+        base = base / RUNTIME
+    if worker and (RUNTIME is not None or CACHE_ROOT is not None):
+        base = base / worker
+    base.mkdir(parents=True, exist_ok=True)
+    return str(base)
 
 
 @dataclass(frozen=True)
@@ -231,7 +269,7 @@ def session(source,page=0,original=False,geometry=False,extras=None):
     e = Engine()
     e.files = {}
     exe = ORIGINAL/'probe' if original else BUILD/'texpresso'
-    env = dict(os.environ,SDL_VIDEODRIVER='dummy',XDG_CACHE_HOME=str(CACHE))
+    env = dict(os.environ,SDL_VIDEODRIVER='dummy',XDG_CACHE_HOME=format_cache(CACHE))
     if geometry:
         env['PAGETEX_GEOMETRY']='1'
     start = time.perf_counter()

@@ -13,6 +13,23 @@ own window using AppKit, WebKit and a TeX engine. No account is required.
 > runs with your local permissions. Keep the editor service on loopback and
 > review your saved source before replacing an original manuscript.
 
+## Download for Mac
+
+[**Download In Situ TeX 1.7.0 for Apple Silicon**](https://github.com/tmartine68/InSituTeX/releases/download/v1.7.0/InSituTeX-1.7.0-macOS-arm64.dmg)
+· [All releases and source downloads](https://github.com/tmartine68/InSituTeX/releases)
+
+1. Use an Apple Silicon Mac with macOS 26 or later and a full
+   [MacTeX installation](https://tug.org/mactex/).
+2. Open the downloaded disk image and drag **In Situ TeX** into **Applications**.
+3. Eject the image and open **In Situ TeX** from Applications. The app
+   includes the editor, its Python runtime and its incremental TeX engines.
+   You can use it without Homebrew, Xcode or a copy of this repository.
+
+This experimental build has an ad hoc signature and has not been notarized
+by Apple. macOS may block the first launch. Review
+[Apple’s guidance](https://support.apple.com/en-us/102445) before deciding
+whether to open it. Each release includes SHA-256 checksums.
+
 ## Try it
 
 1. Open the built-in sample. Click inside a paragraph and type, or drag to
@@ -31,9 +48,66 @@ For an existing project, open the main `.tex` file and choose its folder
 when prompted. Use a single folder with simple filenames. The importer
 supports linked `.tex`, `.bib`, `.bst`, PDF, PNG and JPEG files.
 
+## Find or change the typesetting tools
+
+Click the gear in the Mac menu bar or the editor toolbar, or choose
+**In Situ TeX → Settings…** (**⌘,**). Leave the fields blank for automatic
+detection. The gray text shows the paths the app found.
+
+- **TeX tools folder** looks first in `/Library/TeX/texbin`, then in standard
+  command folders, the app's search path and installed TeX Live versions.
+  Choose the folder containing the programs.
+- **Python executable** defaults to the bundled Python in the Mac download
+  and to `.venv/bin/python` in a development build.
+  An alternative interpreter must have Python 3.10 or newer and PyMuPDF.
+- **In Situ TeX folder** uses the bundled editor by default in the Mac
+  download. Developers can select a source checkout with built engines.
+  This is separate from the folder containing your manuscript.
+
+Choose only trusted locations. Settings always checks **supertabular**,
+**multirow** and **todonotes**, even if the open document uses none of them.
+Each appears once, marked *Always checked*. If any are missing, Settings
+includes them in **Install Missing Packages…** for your approval.
+
+**Recheck** also verifies the tools and checks up to 64 class, package
+and bibliography style filenames in the open
+document, including its included sources and unsaved source edits.
+Settings also looks for missing files in the current compiler error.
+It checks the sample dependencies if it finds no filenames.
+
+**Apply** saves the paths on this Mac and retypesets the open document.
+If the paths changed, the app restarts its own local service. Let active
+typesetting finish first. Choose **Use Automatic Paths** and **Apply** to
+restore automatic detection. Settings also opens when a missing required
+tool prevents startup.
+
+### Install missing LaTeX packages
+
+1. Open **Settings** and choose **Recheck**. This check runs locally.
+2. If a `.sty`, `.cls` or `.bst` file is missing, click **Install Missing
+   Packages…** to look it up in the online catalog for your TeX Live release.
+3. Review the package names, the files each provides and the destination.
+   For example, `pgf` provides `tikz.sty`. Uncheck any packages you want to
+   skip, then choose **Install**. **Cancel** leaves the packages unchanged.
+4. Settings checks the files again. Choose **Apply** to retry typesetting.
+   A new error can reveal another dependency.
+
+The app runs the selected TeX Live Manager (`tlmgr`) in user mode. It uses
+your personal TeX folder (`TEXMFHOME`, usually `~/Library/texmf` on MacTeX).
+Other TeX applications can see these packages. Changing paths or closing
+Settings leaves installed packages in place. No administrator password is
+needed. Your manuscript stays on your Mac.
+
+Downloads require internet access and a TeX Live setup that can verify the
+catalog with GnuPG. Older releases use a matching TeX Live archive. If a
+valid archive signature has an expired key, Settings warns you before
+installation. Cancel if you prefer to update TeX Live first. Files with no
+unique match are skipped. Check your project for custom files, or use TeX
+Live Utility for packages that require a system installation.
+
 ## Build on an Apple Silicon Mac
 
-The current release is a **source build**. Install Apple's command line
+To build from source, install Apple's command line
 developer tools, Homebrew, Python 3.10 or newer and a full MacTeX installation
 with XeLaTeX, BibTeX and `xdvipdfmx`. The native dependencies follow
 [TeXpresso's Mac build instructions](https://github.com/let-def/texpresso/blob/e8df7709077b2f86f6e16e6c86ceefb86de06f8d/INSTALL.md).
@@ -58,7 +132,8 @@ open ".local/In Situ TeX.app"
 The build scripts extract TeXpresso revision `e8df770` into disposable
 directories under `.local` before applying the patches. Keep the checkout,
 virtual environment and compiled engines in place. The app can be copied to
-the Desktop. Rebuild it if the checkout moves. It starts or reuses a local
+the Desktop. If the checkout moves, choose its new location in Settings.
+The app starts or reuses a local
 service on `127.0.0.1:8768` and loads the current editor from the checkout.
 
 ## How it works and current limits
@@ -102,12 +177,13 @@ pages and locate text in PDFs.
 ## Tests
 
 Run these from the repository root after building. The Mac test uses
-synthetic files and a separate preferences domain. The browser tests
+synthetic files, a separate preferences domain and port 18768. The browser tests
 require Node.js 20 or newer, Google Chrome and the running editor service.
 
 ```sh
 bash macos/build.sh --smoke
-".local/smoke/In Situ TeX Tests.app/Contents/MacOS/In Situ TeX"
+node --test macos/desktop-packages.test.cjs
+".local/smoke/In Situ TeX Tests.app/Contents/MacOS/In Situ TeX" --test-recovery
 ".local/smoke/In Situ TeX Tests.app/Contents/MacOS/In Situ TeX" --verify-relaunch
 npm ci --ignore-scripts
 node --test experiments/incremental/bib-fields.cjs
@@ -115,6 +191,12 @@ node experiments/incremental/startup.cjs
 node experiments/incremental/browser.cjs
 node experiments/incremental/project.cjs
 ```
+
+The Mac interface tests simulate installations offline. For an optional
+online test after building the smoke app, run `bash macos/test-package-install.sh`.
+It installs the three standard packages in a temporary TeX folder under
+`.local`, checks that XeLaTeX used those copies for a table and a to-do
+note, and removes the test folder afterward.
 
 The full Python tests also compare rendered pages with an unmodified
 TeXpresso engine instrumented for testing. Prepare that reference first.
@@ -127,5 +209,7 @@ bash experiments/instrument.sh
 
 ## Licensing
 
-No project-wide license has been selected for the original code. See
-[third-party notices](THIRD_PARTY.md) for the patches and dependencies.
+In Situ TeX is free software under the [GNU Affero General Public License,
+version 3](LICENSE) and comes without warranty. See the
+[third-party notices](THIRD_PARTY.md) and [release build instructions](macos/release/README.md).
+The Mac app also provides **Help → Source Code and License**.
