@@ -1,0 +1,24 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath}
+\newcommand{\Ham}{\hat{H}}
+% This comment and custom macro must survive visual editing unchanged.
+\title{Machine Learned Hamiltonians}
+\author{A demonstration manuscript}
+\date{}
+\begin{document}
+\maketitle
+\section{Introduction}
+The electronic structure of a molecule determines its response to light and its subsequent dynamics. A smooth representation of the potential energy surfaces enables efficient molecular simulations.
+
+We develop a model that describes several electronic states with a single Hamiltonian. The model is trained on reference energies and gradients, then used to propagate nuclear motion.
+
+\begin{equation}
+\Ham\Psi_I = E_I\Psi_I
+\end{equation}
+
+The equation above is rendered by the real TeX engine and remains part of the original source. Select any ordinary prose on this page and type to change the underlying document.
+
+\section{Results}
+The method retains the accuracy of the reference calculations while substantially reducing the cost of each trajectory. Additional validation will be required for systems outside the training set.
+\end{document}

@@ -1,0 +1,188 @@
+--- a/src/engine/engine/xetex-xetex0.c
++++ b/src/engine/engine/xetex-xetex0.c
+@@ -169,6 +169,20 @@
+ }
+ 
+ 
++/* Mirror high-memory token indices in the fork snapshot. The zero-filled
++   table is demand paged. Clear reused token slots, including fast paths
++   that bypass get_avail. Only the resolver may authorize a source range. */
++typedef struct { int32_t token, file, row, col; } pt_origin;
++static pt_origin pt_slots[MEM_TOP+1], pt_current;
++
++static void pt_store(int32_t p, int32_t tok)
++{
++    if (pt_current.file && pt_current.token == tok)
++        pt_slots[p] = pt_current;
++    else
++        pt_slots[p].file = 0;
++}
++
+ int32_t get_avail(void)
+ {
+     int32_t p;
+@@ -187,6 +201,7 @@
+             overflow("main memory size", MEM_TOP + 1);
+         }
+     }
++    pt_slots[p].file = 0;
+     mem[p].b32.s1 = TEX_NULL;
+     return p;
+ }
+@@ -4969,6 +4984,7 @@
+         end_token_list();
+     p = get_avail();
+     mem[p].b32.s0 = cur_tok;
++    pt_store(p, cur_tok);
+     if (cur_tok < RIGHT_BRACE_LIMIT) {
+ 
+         if (cur_tok < LEFT_BRACE_LIMIT)
+@@ -5169,6 +5185,7 @@
+     small_number sup_count;
+ 
+ restart:
++    pt_current.file = 0;
+     cur_cs = 0;
+     xetex_tokens++;
+ 
+@@ -5590,6 +5607,9 @@
+         }
+     } else if (cur_input.loc != TEX_NULL) { /* if we're inputting from a non-null token list: */
+         t = mem[cur_input.loc].b32.s0;
++        pt_origin o = pt_slots[cur_input.loc];
++        if (o.token == t)
++            pt_current = o;
+         cur_input.loc = LLIST_link(cur_input.loc);
+ 
+         if (t >= CS_TOKEN_FLAG) {
+@@ -5633,6 +5653,16 @@
+     } else { /* token list but no tokens left */
+         end_token_list();
+         goto restart;
++    }
++
++    if (cur_input.state != TOKEN_LIST && !cur_cs &&
++        (cur_cmd == LETTER || cur_cmd == OTHER_CHAR) && cur_chr >= 33 && cur_chr <= 126 &&
++        cur_input.loc > cur_input.start && buffer[cur_input.loc-1] == cur_chr) {
++        /* Negative source rows distinguish replayed literal tokens from
++           direct prose. Only the resolver can authorize an argument line.
++           A multiline argument need not begin with a command. */
++        pt_current = (pt_origin){cur_cmd * MAX_CHAR_VAL + cur_chr,
++            cur_input.synctex_tag, -line, cur_input.loc - cur_input.start};
+     }
+ 
+     if (cur_cmd <= CAR_RET && cur_cmd >= TAB_MARK && align_state == 0) { /*818:*/
+@@ -5848,6 +5878,7 @@
+ 
+                         mem[p].b32.s1 = q;
+                         mem[q].b32.s0 = cur_tok;
++                        pt_store(q, cur_tok);
+                         p = q;
+ 
+                         get_token();
+@@ -5895,6 +5926,7 @@
+                     q = get_avail();
+                     mem[p].b32.s1 = q;
+                     mem[q].b32.s0 = cur_tok;
++                    pt_store(q, cur_tok);
+                     p = q;
+                 } else { /*413:*/
+                     back_input();
+@@ -5928,6 +5960,7 @@
+                 q = get_avail();
+                 mem[p].b32.s1 = q;
+                 mem[q].b32.s0 = cur_tok;
++                pt_store(q, cur_tok);
+                 p = q;
+             }
+ 
+@@ -9181,6 +9214,7 @@
+         if (q == TEX_NULL) {
+             q = get_avail();
+         } else {
++            pt_slots[q].file = 0;
+             avail = LLIST_link(q);
+             LLIST_link(q) = TEX_NULL;
+         }
+@@ -9254,6 +9288,7 @@
+                     }
+                     mem[p].b32.s1 = q;
+                     mem[q].b32.s0 = mem[r].b32.s0;
++                    pt_slots[q].file = 0;
+                     p = q;
+                 }
+                 r = LLIST_link(r);
+@@ -9884,6 +9919,7 @@
+                         q = get_avail();
+                         mem[p].b32.s1 = q;
+                         mem[q].b32.s0 = cur_tok;
++                        pt_store(q, cur_tok);
+                         p = q;
+                     }
+                     {
+@@ -9923,6 +9959,7 @@
+                 q = get_avail();
+                 mem[p].b32.s1 = q;
+                 mem[q].b32.s0 = cur_tok;
++                pt_store(q, cur_tok);
+                 p = q;
+             }
+         }
+@@ -10020,6 +10057,7 @@
+             q = get_avail();
+             mem[p].b32.s1 = q;
+             mem[q].b32.s0 = cur_tok;
++            pt_store(q, cur_tok);
+             p = q;
+         }
+     }
+@@ -17554,20 +17592,35 @@
+             if (origin.state == TOKEN_LIST && origin.index == BACKED_UP &&
+                 origin.pt_paragraph_token && input_ptr > 0)
+                 origin = input_stack[input_ptr-1];
+-            if (!native_len) {
+-                pt_file = origin.synctex_tag;
+-                pt_line = line;
+-                pt_col = origin.loc - origin.start;
+-            }
+-            if (native_len >= 128 || origin.state == TOKEN_LIST || cur_cs != 0 ||
+-                (cur_cmd != LETTER && cur_cmd != OTHER_CHAR) ||
+-                origin.synctex_tag != pt_file || line != pt_line ||
+-                origin.loc - origin.start != pt_col + native_len ||
+-                origin.loc <= origin.start || cur_chr < 33 || cur_chr > 126 ||
+-                buffer[origin.loc-1] != cur_chr)
+-                pt_file = 0;
+-            else
+-                pt_text[native_len] = cur_chr;
++            if (origin.state == TOKEN_LIST && pt_current.file > 0 &&
++                !cur_cs && (cur_cmd == LETTER || cur_cmd == OTHER_CHAR) &&
++                pt_current.token == cur_cmd * MAX_CHAR_VAL + cur_chr) {
++                if (!native_len) {
++                    pt_file = pt_current.file;
++                    pt_line = pt_current.row;
++                    pt_col = pt_current.col;
++                }
++                if (native_len >= 128 || pt_file != pt_current.file ||
++                    pt_line != pt_current.row || pt_col + native_len != pt_current.col)
++                    pt_file = 0;
++                else
++                    pt_text[native_len] = cur_chr;
++            } else {
++                if (!native_len) {
++                    pt_file = origin.synctex_tag;
++                    pt_line = line;
++                    pt_col = origin.loc - origin.start;
++                }
++                if (native_len >= 128 || origin.state == TOKEN_LIST || cur_cs != 0 ||
++                    (cur_cmd != LETTER && cur_cmd != OTHER_CHAR) ||
++                    origin.synctex_tag != pt_file || line != pt_line ||
++                    origin.loc - origin.start != pt_col + native_len ||
++                    origin.loc <= origin.start || cur_chr < 33 || cur_chr > 126 ||
++                    buffer[origin.loc-1] != cur_chr)
++                    pt_file = 0;
++                else
++                    pt_text[native_len] = cur_chr;
++            }
+         }
+         main_s = SF_CODE(cur_chr) % 65536L;
+ 

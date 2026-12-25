@@ -1,0 +1,15 @@
+.DS_Store
+upstream/
+.venv/
+node_modules/
+__pycache__/
+.local/
+*.zip
+*.app/
+*.app.saved/
+.env
+.env.*
+*.log
+*.aux
+*.synctex.gz
+*.xdv

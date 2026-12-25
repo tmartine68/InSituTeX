@@ -1,0 +1,441 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>In Situ TeX · Live editor</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#202e37;--muted:#52636d;--edge:#d3dbdf;--green:#086458;--paper:820px}
+body{margin:0;background:#e8ecee;color:var(--ink);font:14px -apple-system,BlinkMacSystemFont,system-ui,sans-serif}
+header,nav,.brand,button,.group,#state,footer,.sourceTitle{display:flex;align-items:center}
+header,nav{padding:0 22px;gap:12px;background:#fff;border-bottom:1px solid var(--edge)}
+header{height:62px}
+.brand{white-space:nowrap;font:bold 24px Georgia,serif;letter-spacing:-.8px;color:#153c39;gap:9px}
+.brand svg{width:28px;height:32px}
+#filename{border-left:1px solid var(--edge);padding-left:16px;margin-left:6px;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+.spacer{flex:1}
+button{font:inherit;font-weight:500;gap:7px;color:inherit;border:1px solid transparent;white-space:nowrap;border-radius:7px;padding:8px 11px;background:transparent;cursor:pointer;justify-content:center}
+button:hover{background:#eef3f4}
+button:disabled{opacity:.38;cursor:default}
+button:focus-visible,textarea:focus-visible{outline:2px solid #148778}
+button[aria-pressed=true]{background:#dff2eb;color:var(--green)}
+#saveTex{background:var(--green);color:white}
+#saveTex:hover{background:#08483f}
+#savePdf{border-color:var(--edge)}
+button svg{width:17px;height:17px;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;fill:none}
+nav{height:48px;gap:6px;background:#fafbfc;font-size:13px}
+nav button{padding:6px 8px}
+.group{gap:2px}
+.sep{height:21px;border-left:1px solid var(--edge);margin:0 5px}
+#zoom{font-variant-numeric:tabular-nums;min-width:50px}
+#state{font-size:12px;gap:8px;color:var(--muted);white-space:nowrap}
+#dot{width:8px;height:8px;border-radius:50%;background:#31947b}
+body[data-state=busy] #dot{background:#ce902c}
+body[data-state=error] #dot{background:#b23e28}
+main{display:flex;height:calc(100dvh - 143px)}
+#canvas{flex:1;min-width:0;overflow:auto;outline:none;position:relative;scrollbar-gutter:stable both-edges;-webkit-user-select:none;user-select:none}
+#pages{padding:24px 0 56px;margin:auto;width:var(--paper);display:grid;gap:25px}
+.page{position:relative;background:white;box-shadow:0 2px 6px #24384217,0 0 0 1px #21313618;-webkit-user-select:none;user-select:none}
+.page>img{-webkit-user-drag:none}
+.continueBody{position:absolute;right:14px;bottom:14px;font-size:13px;color:var(--green);border-color:var(--edge);background:white;opacity:0}
+.page:hover .continueBody,.continueBody:focus-visible{opacity:1}
+.continueBody:hover{background:#e2f3ef}
+img{display:block;width:100%;pointer-events:none}
+.hit,.caret,.equation,.citation,.caption,.cell,.figure{position:absolute}
+.pendingInk{position:absolute;pointer-events:none;background:white;z-index:2}
+.equation,.citation,.caption,.cell,.figure{cursor:pointer;border-radius:3px}
+.equation:hover,.citation:hover,.caption:hover,.cell:hover,.figure:hover{background:#14877814;outline:1px dashed #148778}
+/* One shield per page avoids invalidating tens of thousands of glyphs. */
+body:not([data-state=ready]) .page::after{content:"";position:absolute;inset:0;z-index:4;cursor:progress}
+.hit{cursor:text}
+.hit:hover{background:#339f9829}
+.show .hit,.show .caption,.show .cell,.show .figure{background:#00a6801c}
+.show .cell.empty{outline:1px dashed #148778}
+.selection{position:absolute;pointer-events:none;background:#448ef066}
+.selection,.caret{scroll-margin-block:12px}
+.selection.blocked{background:#de922b55}
+#editMenu{position:fixed;z-index:8;min-width:210px;background:white;border:1px solid var(--edge);border-radius:10px;padding:5px;box-shadow:0 5px 22px #17293426}
+#editMenu button{width:100%;justify-content:space-between;padding:7px 12px}
+kbd{font:12px system-ui;color:var(--muted)}
+#editToggle[aria-expanded=true]{background:#dfe9e8}
+.caret{z-index:3;width:2px;min-height:12px;transform:translateX(-1px);background:#0065cb;box-shadow:0 0 0 1px #ffffffad;pointer-events:none}
+main:has(#source:focus):not(:has(#sourceMirror .sourceCaret)) .caret{visibility:hidden}
+body[data-state=busy] .caret{opacity:.7}
+aside{width:40%;display:flex;flex-direction:column;gap:12px;background:#fff;padding:16px;border-left:1px solid var(--edge)}
+[hidden]{display:none!important}
+.sourceTitle{gap:8px}
+textarea{flex:1;min-height:0;resize:none;border:1px solid var(--edge);border-radius:6px;color:#1a3241;background:#fcfdfd}
+textarea,#sourceMirror,#sourceMeasure{padding:12px;font:13px/1.65 ui-monospace,monospace;tab-size:2}
+#sourceEditor{flex:1;min-height:0;position:relative;border-radius:6px;background:#fcfdfd;--selection:#448ef066}
+#sourceEditor.blocked{--selection:#de922b55}
+#source{display:block;position:relative;width:100%;height:100%;background:transparent;caret-color:#0065cb}
+#source,#sourceMirror,#sourceMeasure{scrollbar-gutter:stable;white-space:pre-wrap;overflow-wrap:break-word}
+#sourceMirror,#sourceMeasure{position:absolute;inset:1px;overflow:hidden;color:transparent;pointer-events:none;user-select:none}
+#sourceMeasure,#sourceEditor:focus-within #sourceMirror .sourceCaret,#sourceEditor:has(#source:read-only) #sourceMirror{visibility:hidden}
+#source:read-only{caret-color:transparent}
+#sourcePanel label{display:flex;gap:4px;align-items:center;font-size:12px;cursor:pointer;accent-color:var(--green)}
+.sourceHelp{display:grid}
+.sourceHelp span{grid-area:1/1}
+#sourceEditor:has(#source:read-only)+.sourceHelp span:first-child,
+#sourceEditor:has(#source:read-write)+.sourceHelp span:last-child{visibility:hidden}
+#sourceMirror span,#source::selection{background:var(--selection)}
+#sourceEditor:has(.sourceRange) #source:read-write::selection{background:transparent}
+#sourceMirror .sourceCaret{position:absolute;width:2px;transform:translateX(-1px);background:#0065cb}
+#applySource{background:var(--green);color:white}
+footer{height:33px;gap:16px;padding:0 22px;color:var(--muted);font-size:12px;border-top:1px solid var(--edge);background:white}
+#notice{position:fixed;bottom:46px;left:50%;transform:translateX(-50%);max-width:min(680px,90vw);max-height:24vh;overflow:auto;padding:12px 18px;background:#183b39;color:white;box-shadow:0 4px 16px #24384222;border-radius:8px;white-space:pre-wrap;z-index:4}
+body[data-state=error] #notice{background:#822f22}
+small{color:var(--muted);line-height:1.5}
+@media(max-width:1350px){
+  nav{gap:3px;padding-inline:14px}
+  nav button{padding-inline:6px}
+  nav .sep{margin-inline:2px}
+}
+@media(max-width:920px){header,nav,footer{padding:0 9px;gap:4px}button{padding:7px;font-size:12px}.brand{font-size:21px}.optional{display:none}}
+@media(max-width:690px){
+  #filename,.brand svg,#count,nav button svg+span{display:none}
+  header,nav{overflow:auto}
+  main{flex-direction:column}
+  aside{width:100%;height:55%;gap:6px;padding:8px;border-left:0;border-top:1px solid var(--edge)}
+  footer{font-size:11px}
+}
+@media(max-width:690px) and (max-height:640px){aside small{display:none}}
+nav{overflow-x:auto}
+dialog{width:min(420px,94vw);border:1px solid var(--edge);border-radius:14px;padding:22px;color:var(--ink);box-shadow:0 14px 50px #16363133}
+dialog::backdrop{background:#142e3940}
+dialog h2{margin:0;font:600 19px system-ui}
+dialog form,dialog label{display:grid;gap:14px}
+dialog label{gap:6px;font-weight:500;font-size:13px}
+dialog input,dialog select{width:100%;min-width:0;font:14px system-ui;color:inherit;background:white;border:1px solid #bccbd0;padding:8px;border-radius:6px}
+.styleRow{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+#styleActions{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end;border-top:1px solid var(--edge);padding-top:14px}
+#styleApply{background:var(--green);color:white}
+#styleRemove{color:var(--green);margin-right:auto}
+#styleError{color:#942d1c}
+#numberControls>label{display:flex;align-items:center;gap:8px}
+#numberEquation{width:auto;margin:0;accent-color:var(--green)}
+#labelControls{display:grid;gap:5px;margin-top:12px;overflow-wrap:anywhere}
+#citeDialog{width:min(540px,94vw)}
+#citeList{max-height:34vh;overflow:auto;border:1px solid var(--edge);border-radius:7px}
+#citeList label{display:flex;align-items:flex-start;padding:9px 12px;gap:10px;cursor:pointer}
+#citeList label+label{border-top:1px solid var(--edge)}
+#citeList label:has(:checked){background:#eef9f5}
+#citeList input{width:auto;margin-top:3px;accent-color:var(--green)}
+#citeList span{overflow-wrap:anywhere}
+#citeList small{display:block;margin-top:3px}
+#citeList p{padding:0 12px;color:var(--muted)}
+#citeError{color:#942d1c;white-space:pre-wrap;max-height:18vh;overflow:auto}
+#citeApply,#refForm button[type=submit]{background:var(--green);color:white}
+#citeApply.remove{background:#942d1c}
+#citeCount{overflow-wrap:anywhere;min-width:0}
+#formulaMode{display:flex;background:#eef3f4;border-radius:8px;padding:3px}
+#formulaMode label{flex:1;display:flex;align-items:center;justify-content:center;padding:8px;border-radius:6px;cursor:pointer}
+#formulaMode input{width:auto;accent-color:var(--green);margin:0}
+#formulaMode label:has(:checked){background:white;color:var(--green);box-shadow:0 1px 3px #17293420}
+#formulaPreview:empty::before{content:"Type LaTeX below to preview your equation";color:var(--muted);font-weight:400}
+#formulaDialog{width:min(510px,94vw)}
+#captionDialog,#figureDialog,#tableDialog{width:min(640px,94vw)}
+#formulaPreview,#captionPreview,#figurePreview,#tablePreview{background:white;min-height:84px;max-height:27vh;padding:15px;overflow:auto;border:1px solid var(--edge);border-radius:8px;display:grid;grid-template-columns:minmax(0,1fr);align-content:safe center;justify-items:center;gap:8px}
+#formulaPreview canvas,#captionPreview canvas,#figurePreview canvas,#tablePreview canvas{display:block;max-width:100%;height:auto}
+#figurePreview{max-height:42vh}
+#figurePreview canvas{max-height:36vh;object-fit:contain}
+#figureName{min-width:0;overflow-wrap:anywhere}
+#figureFields{display:grid;gap:12px}
+#figureCaption,#tableCaption{font:15px/1.45 system-ui;min-height:66px;max-height:20vh;resize:vertical}
+#tablePreview canvas{max-height:23vh;object-fit:contain}
+#tablePreview:empty::before{content:"Table preview";color:var(--muted);font-weight:400}
+#figureForm:has(#figureFields:not([hidden])) #figurePreview canvas{max-height:27vh}
+#figurePreview:empty::before{content:"Choose an image to preview your figure";color:var(--muted);font-weight:400}
+#previewStatus,#captionStatus,#figureStatus,#tableStatus{font-size:12px;font-weight:400;color:var(--green)}
+#previewSection,#captionPreviewSection,#figurePreviewSection,#tablePreviewSection{min-width:0;display:grid;gap:6px;font-size:13px;font-weight:500}
+#formulaForm,#captionForm,#figureForm,#tableForm{grid-template-columns:minmax(0,1fr)}
+#formulaInput,#captionInput{width:100%;resize:vertical;min-height:90px;max-height:45vh;font-size:15px}
+#captionInput{font:15px/1.5 system-ui;max-height:32vh}
+#formulaError,#captionError,#figureError,#tableError{color:#942d1c;background:#fff4ef;white-space:pre-wrap;overflow:auto;max-height:18vh;padding:10px;border-radius:6px}
+#formulaApply,#captionApply,#figureApply,#tableApply{background:var(--green);color:white;min-width:78px}
+#projectFile{border:1px solid var(--edge);padding:8px;border-radius:6px;font:inherit;max-width:100%}
+#folderDialog p{line-height:1.55;overflow-wrap:anywhere}
+#chooseFolder{background:var(--green);color:white}
+#startup{max-width:430px;margin:18vh auto;padding:28px;background:white;border:1px solid var(--edge);border-radius:14px;line-height:1.55}
+#startup h1{margin:0;font:bold 26px Georgia,serif;color:var(--green)}
+#startup a,#chooseFiles{display:inline-block;background:var(--green);color:white;border-radius:7px;padding:9px 14px;text-decoration:none}
+#trustDialog p{line-height:1.5}
+body.starting > :not(#startup){display:none}
+</style>
+<link rel="stylesheet" href="/library.css">
+</head>
+<body data-state="busy" class="starting">
+<section id="startup" role="status">
+<h1>In Situ TeX</h1>
+<p id="startupMessage">Starting the editor…</p>
+<p>On your Mac, double-click <strong>In Situ TeX</strong> in Finder to start the local editor.</p>
+<a id="startLink" href="http://127.0.0.1:8768/">Open local editor</a>
+</section>
+<header>
+<div class="brand"><svg viewBox="0 0 30 34" aria-hidden="true"><path fill="#086458" d="M2 1h17l9 9v23H2z"/><path fill="#92d4bc" d="M19 1v9h9z"/><path stroke="white" stroke-width="2" fill="none" d="M8 16v-3h14v3m-7-3v13m-4 0h8"/></svg>In Situ TeX</div>
+<span id="filename">sample.tex</span>
+<span class="spacer"></span>
+<input id="openFile" type="file" accept=".tex,.bib,.bst,.pdf,.png,.jpg,.jpeg" multiple hidden>
+<button id="openTex" title="Open a LaTeX project or a BibTeX database"><svg viewBox="0 0 24 24"><path d="M3 18V5h7l2 3h9v4M3 19l3-8h16l-3 8z"/></svg>Open</button>
+<button id="sourceToggle" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="m7 6-6 6 6 6m10-12 6 6-6 6M14 4l-4 16"/></svg>LaTeX source</button>
+<button id="savePdf" disabled title="Compile a PDF with local XeLaTeX">Export PDF</button>
+<button id="saveTex" disabled><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg><span id="saveLabel">Save .tex</span></button>
+</header>
+<nav>
+<button id="editToggle" aria-expanded="false" aria-controls="editMenu">Edit <svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+<button id="insertFormula" aria-haspopup="dialog" title="Insert an equation at the text cursor"><b aria-hidden="true">∑</b> Equation</button>
+<button id="insertFigure" aria-haspopup="dialog" title="Insert a figure at the text cursor"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="9" r="1.5"/><path d="m4 18 5-5 3 3 4-5 5 6"/></svg>Figure</button>
+<button id="insertTable" aria-haspopup="dialog" title="Insert a table at the text cursor"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M3 15h18M9 4v16m6-16v16"/></svg>Table</button>
+<button id="insertRef" aria-haspopup="dialog" title="Insert an equation, figure or table reference">Reference</button>
+<button id="cite" aria-haspopup="dialog" title="Insert a citation at the caret">Cite</button>
+<button id="library" aria-haspopup="dialog" title="Browse and edit BibTeX references"><svg viewBox="0 0 24 24"><path d="M3 4h4v16H3zM10 4h3v16h-3zM15 5l3-1 4 15-3 1z"/></svg>Library</button>
+<button id="styles" aria-haspopup="dialog" title="Style the title, a heading or body paragraphs"><b aria-hidden="true">¶</b> Styles</button>
+<span class="sep"></span>
+<div class="group">
+<button id="undo" disabled title="Undo (⌘Z)" aria-label="Undo"><svg viewBox="0 0 24 24"><path d="M9 4 3 10l6 6M4 10h10q7 0 7 8"/></svg></button>
+<button id="redo" disabled title="Redo (⇧⌘Z)" aria-label="Redo"><svg viewBox="0 0 24 24"><path d="m15 4 6 6-6 6m5-6H10q-7 0-7 8"/></svg></button></div>
+<span class="sep"></span>
+<div class="group"><button id="minus" aria-label="Zoom out">−</button><button id="zoom" title="Fit to width">100%</button><button id="plus" aria-label="Zoom in">+</button></div>
+<span class="sep"></span>
+<button id="highlight" aria-pressed="false" title="Highlight editable text"><svg viewBox="0 0 24 24"><path d="m5 14 11-11 5 5-11 11zM7 16l-4 4h6m4 1h8"/></svg><span>Show editable text</span></button>
+<button class="optional" id="reset">Reset sample</button>
+<span class="spacer"></span>
+<div id="state"><i id="dot"></i><span id="status" role="status">Starting TeXpresso…</span></div>
+</nav>
+<div id="editMenu" role="group" aria-label="Edit selection" hidden>
+<button id="cut">Cut <kbd>⌘X</kbd></button>
+<button id="copy">Copy <kbd>⌘C</kbd></button>
+<button id="paste">Paste <kbd>⌘V</kbd></button>
+<button id="inspect" hidden>Select in LaTeX source</button>
+</div>
+<dialog id="trustDialog" aria-labelledby="trustTitle">
+<h2 id="trustTitle">Open trusted LaTeX files?</h2>
+<p>TeX runs locally without a sandbox. Only open files you trust.</p>
+<p id="openUnsaved" hidden>You have unsaved changes. Cancel to save a copy first.</p>
+<div class="sourceTitle"><span class="spacer"></span>
+<button id="openCancel">Cancel</button><button id="chooseFiles">Choose Files…</button></div>
+</dialog>
+<dialog id="citeDialog" aria-labelledby="citeTitle">
+<form id="citeForm">
+<div class="sourceTitle"><h2 id="citeTitle">Insert citation</h2><span class="spacer"></span>
+<button type="button" id="citeLibrary" hidden>Edit references…</button>
+<small id="citeStatus" role="status" hidden></small></div>
+<label id="bibLink">Link a BibTeX database<input id="bibFile" type="file" accept=".bib">
+<small>Inserting the first citation adds a bibliography at the end of your document. Save ZIP keeps the database and LaTeX together.</small></label>
+<label id="bibStyleLabel">Bibliography style<select id="bibStyle"></select></label>
+<label id="citeModeLabel">Citation format<select id="citeMode">
+<option value="cite">Standard (\cite)</option>
+<option value="citep">Parenthetical (\citep)</option>
+<option value="citet">In text (\citet)</option>
+</select></label>
+<input id="citeSearch" type="search" placeholder="Search by author, title, year or key" aria-label="Search references">
+<div id="citeList" role="group" aria-label="References"></div>
+<small id="citeError" role="alert" hidden></small>
+<div class="sourceTitle"><small id="citeCount" role="status"></small><span class="spacer"></span>
+<button type="button" id="citeCancel">Cancel</button>
+<button type="submit" id="citeApply">Insert citation</button></div>
+</form>
+</dialog>
+<dialog id="libraryDialog" aria-labelledby="libraryTitle">
+<div class="libraryHead">
+<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h4v16H3zM10 4h3v16h-3zM15 5l3-1 4 15-3 1z"/></svg>
+<h2 id="libraryTitle">Reference library</h2>
+<span class="spacer"></span>
+<input type="file" id="libraryInput" accept=".bib" hidden>
+<button id="libraryOpen">Open .bib…</button>
+<button id="librarySave" hidden>Save .bib As…</button>
+</div>
+<section id="libraryEmpty" hidden>
+<h3>Open a BibTeX file</h3>
+<p id="libraryEmptyInfo"></p>
+<button id="libraryChoose">Choose a .bib file…</button>
+<p>To link a database to a manuscript, place the cursor in the text and choose Cite.</p>
+</section>
+<div id="libraryBody" hidden>
+<section id="libraryBrowser" aria-label="References">
+<div class="libraryFilters">
+<input type="search" id="librarySearch" aria-label="Search the library" placeholder="Search authors, titles, years, keys or DOIs">
+<div><select id="libraryFile" aria-label="Database"></select>
+<select id="librarySort" aria-label="Sort references"><option value="original">File order</option><option value="author">Author A–Z</option><option value="year">Newest first</option><option value="title">Title A–Z</option></select></div>
+</div>
+<div id="libraryList" aria-label="Matching references"></div>
+<div id="libraryCount" role="status"></div>
+</section>
+<section id="libraryDetail" aria-label="Reference details">
+<div id="libraryRecord" hidden>
+<div class="libraryTypeLine"><select id="libraryType" aria-label="Reference type"></select><code id="libraryKey" title="Citation key"></code><span class="spacer"></span>
+<button id="libraryReset">Revert entry</button></div>
+<small id="libraryOrigin"></small>
+<p id="libraryProblem" hidden></p>
+<div id="libraryFields"></div>
+</div>
+<p id="libraryNone" hidden>No matching references. Try a different search or database.</p>
+</section>
+</div>
+<div id="libraryError" role="alert" hidden></div>
+<div class="libraryFoot">
+<span id="libraryStatus" role="status"></span>
+<span class="spacer"></span>
+<button id="libraryClose">Close</button>
+<button id="libraryApply" hidden>Apply changes</button>
+</div>
+</dialog>
+<dialog id="figureDialog" aria-labelledby="figureTitle">
+<form id="figureForm">
+<h2 id="figureTitle">Replace figure image</h2>
+<div id="figurePreviewSection">
+<div class="sourceTitle"><span id="figureName"></span><span class="spacer"></span><span id="figureStatus" role="status"></span></div>
+<div id="figurePreview" role="img" aria-label="Typeset figure preview"></div>
+</div>
+<label>New image (PDF, PNG or JPEG)<input id="figureFile" type="file" accept=".pdf,.png,.jpg,.jpeg" autofocus></label>
+<div id="figureFields" hidden>
+<label>Caption<textarea id="figureCaption" rows="2" placeholder="Describe the figure. You can use LaTeX math and formatting."></textarea></label>
+<label>Label (optional)<input id="figureLabel" placeholder="fig:spectrum" spellcheck="false" autocapitalize="off" autocomplete="off"></label>
+</div>
+<small id="figureHelp"></small>
+<small id="figureError" role="alert" hidden></small>
+<div class="sourceTitle"><span class="spacer"></span>
+<button type="button" id="figureCancel">Cancel</button>
+<button type="submit" id="figureApply" disabled>Replace image</button></div>
+</form>
+</dialog>
+<dialog id="tableDialog" aria-labelledby="tableTitle">
+<form id="tableForm">
+<h2 id="tableTitle">Insert table</h2>
+<div class="styleRow">
+<label>Rows<input id="tableRows" type="number" value="3" min="1" max="100" step="1" required autofocus></label>
+<label>Columns<input id="tableColumns" type="number" value="3" min="1" max="32" step="1" required></label>
+</div>
+<label>Caption<textarea id="tableCaption" rows="2" placeholder="Describe the table. You can use LaTeX math and formatting."></textarea></label>
+<label>Label (optional)<input id="tableLabel" placeholder="tab:results" spellcheck="false" autocapitalize="off" autocomplete="off"></label>
+<div id="tablePreviewSection">
+<div class="sourceTitle">Preview<span class="spacer"></span><span id="tableStatus" role="status"></span></div>
+<div id="tablePreview" role="img" aria-label="Typeset table preview"></div>
+</div>
+<small>LaTeX places the table where it fits near your cursor. Double-click a cell on the page to fill it in.</small>
+<small id="tableError" role="alert" hidden></small>
+<div class="sourceTitle"><span class="spacer"></span>
+<button type="button" id="tableCancel">Cancel</button>
+<button type="submit" id="tableApply" disabled>Insert table</button></div>
+</form>
+</dialog>
+<dialog id="captionDialog" aria-labelledby="captionTitle">
+<form id="captionForm">
+<h2 id="captionTitle">Edit caption</h2>
+<div id="captionPreviewSection">
+<div class="sourceTitle">Preview<span class="spacer"></span><span id="captionStatus" role="status"></span></div>
+<div id="captionPreview" role="img" aria-label="Typeset caption"></div>
+</div>
+<label><span id="captionLabel">Caption text</span><textarea id="captionInput" rows="5" autocapitalize="off" autocorrect="off" autofocus></textarea></label>
+<small id="captionHelp"></small>
+<small id="captionError" role="alert" hidden></small>
+<div class="sourceTitle"><small>⌘ Enter to confirm</small><span class="spacer"></span>
+<button type="button" id="captionCancel">Cancel</button>
+<button type="submit" id="captionApply">Apply</button></div>
+</form>
+</dialog>
+<dialog id="refDialog" aria-labelledby="refTitle">
+<form id="refForm">
+<h2 id="refTitle">Insert reference</h2>
+<label>Equation, figure or table label<select id="refList"></select></label>
+<small>LaTeX will keep the reference number up to date.</small>
+<div class="sourceTitle"><span class="spacer"></span><button type="button" id="refCancel">Cancel</button><button type="submit">Insert reference</button></div>
+</form></dialog>
+<dialog id="formulaDialog" aria-labelledby="formulaTitle">
+<form id="formulaForm">
+<h2 id="formulaTitle">Edit equation</h2>
+<div id="formulaMode" role="radiogroup" aria-label="Equation placement" hidden>
+<label><input name="placement" type="radio" value="inline" checked>Inline</label>
+<label><input name="placement" type="radio" value="display">Displayed</label>
+</div>
+<div id="numberControls" hidden>
+<label><input type="checkbox" id="numberEquation">Number this equation</label>
+<div id="labelControls" hidden>
+<label>Label (optional)<input id="equationLabel" placeholder="eq:energy" spellcheck="false" autocomplete="off"></label>
+<small id="labelHelp"></small>
+</div>
+</div>
+<div id="previewSection">
+<div class="sourceTitle">Preview<span class="spacer"></span><span id="previewStatus" role="status"></span></div>
+<div id="formulaPreview" role="img" aria-label="Typeset equation"></div>
+</div>
+<label>LaTeX<textarea id="formulaInput" rows="3" spellcheck="false" autocapitalize="off" autocorrect="off" autofocus></textarea></label>
+<small role="alert" id="formulaError" hidden></small>
+<div class="sourceTitle"><small>⌘ Enter to confirm</small><span class="spacer"></span>
+<button type="button" id="formulaCancel">Cancel</button>
+<button id="formulaApply" type="submit">Apply</button></div>
+</form>
+</dialog>
+<dialog id="styleDialog" aria-labelledby="styleTitle">
+<form id="styleForm">
+<div class="sourceTitle"><h2 id="styleTitle">Paragraph styles</h2><span class="spacer"></span><button type="button" id="styleClose" aria-label="Close styles">✕</button></div>
+<label>Document styles<select id="styleList"></select></label>
+<label>Style name<input id="styleName" required maxlength="36" placeholder="Body text" pattern="[A-Za-z][A-Za-z0-9 ]{0,35}" title="Start with a letter and use letters, digits and spaces"></label>
+<div class="styleRow">
+<label>Font<select id="styleFont"><option value="rm">Serif</option><option value="sf">Sans serif</option><option value="tt">Monospace</option></select></label>
+<label>Size (pt)<input id="styleSize" type="number" min="6" max="72" step="0.5" required></label>
+</div>
+<label>Alignment<select id="styleAlign"><option value="justify">Justified</option><option value="left">Left</option><option value="center">Centered</option><option value="right">Right</option></select></label>
+<div class="styleRow">
+<label>Space before (pt)<input id="styleBefore" type="number" min="0" max="144" step="0.5" required></label>
+<label>Space after (pt)<input id="styleAfter" type="number" min="0" max="144" step="0.5" required></label>
+</div>
+<small id="styleHelp"></small>
+<small id="styleError" role="alert" hidden></small>
+<div id="styleActions"><button type="button" id="styleRemove">Clear style</button><button id="styleSave">Save</button><button id="styleApply">Apply</button></div>
+</form>
+</dialog>
+<input type="file" id="folderInput" webkitdirectory multiple hidden>
+<dialog id="folderDialog" aria-labelledby="folderTitle">
+<h2 id="folderTitle">Open project folder</h2>
+<p id="missingFiles"></p>
+<p>Choose the folder containing the main file, included sources, figures and bibliography files. In Situ TeX reads only linked files in that folder and compiles local copies using XeLaTeX.</p>
+<div class="sourceTitle"><span class="spacer"></span><button id="folderCancel">Cancel</button><button id="chooseFolder">Choose folder</button></div>
+</dialog>
+<main>
+<section tabindex="0" id="canvas" aria-label="Editable typeset pages"><div id="pages"></div></section>
+<aside hidden id="sourcePanel">
+<div class="sourceTitle"><strong>LaTeX source</strong><span class="spacer"></span>
+<label><input type="checkbox" id="linkScroll" checked>Link scrolling</label><button id="cancel">Close</button></div>
+<select id="projectFile" aria-label="Project source file" hidden></select>
+<div id="sourceEditor">
+<div id="sourceMeasure" aria-hidden="true"></div>
+<div id="sourceMirror" aria-hidden="true"></div>
+<textarea spellcheck="false" id="source" aria-label="LaTeX source"></textarea>
+</div>
+<small class="sourceHelp"><span>Apply with ⌘ Enter. Changes stay in this window until you save a copy.</span>
+<span>Following the page. Click in this file to edit it.</span></small>
+<button id="applySource">Apply source edits</button>
+</aside>
+</main>
+<footer><span id="count"></span><span id="hint">Drag or use Shift + arrows to select. Right-click or use Edit to cut and copy.</span><span class="spacer"></span><span class="optional" id="engineName">TeXpresso · Local · Trusted files only</span></footer>
+<div id="notice" role="alert" hidden></div>
+<script src="/heading-styles.js"></script>
+<script src="/scroll-sync.js"></script>
+<script src="/live.js"></script>
+<script src="/bib-fields.js"></script>
+<script src="/citations.js"></script>
+<script src="/library.js"></script>
+<script src="/captions.js"></script>
+<script src="/figures.js"></script>
+<script src="/tables.js"></script>
+<script>
+// A file preview has no TeX service or editor scripts. Keep the controls
+// hidden until they are wired, and never forward a local path or query.
+if (location.protocol==='file:') {
+  const link=document.getElementById('startLink');
+  const message=document.getElementById('startupMessage');
+  message.textContent='Connecting to In Situ TeX on this Mac…';
+  fetch(link.href,{mode:'no-cors',credentials:'omit',referrerPolicy:'no-referrer',
+                   cache:'no-store',signal:AbortSignal.timeout(3000)})
+    .then(()=>location.replace(link.href))
+    .catch(()=>message.textContent='This HTML file needs the local In Situ TeX server.');
+} else if (typeof document.getElementById('openTex').onclick==='function') {
+  document.getElementById('startup').hidden=true;
+  document.body.classList.remove('starting');
+} else {
+  document.getElementById('startupMessage').textContent='The editor could not load. Reopen In Situ TeX to try again.';
+}
+</script>
+</body></html>

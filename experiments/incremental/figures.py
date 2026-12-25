@@ -1,0 +1,141 @@
+"""Locate literal graphic filenames without evaluating LaTeX."""
+import re
+from typing import NamedTuple
+
+from captions import GAP, RAW, TOKEN, WRAPPERS
+
+
+class Figure(NamedTuple):
+    command: int
+    start: int
+    end: int
+
+
+FLOATS = {'figure','figure*'}
+COMMANDS = {r'\includegraphics',r'\includegraphics*'}
+EXTENSIONS = ('.pdf','.png','.jpg','.jpeg')
+# Match the flat project importer's filename rules. Preserve any explicit
+# relative prefix in the source range, but omit it from project lookups.
+NAME = re.compile(r'(?:\./)?([A-Za-z0-9_][A-Za-z0-9_. -]{0,150}(?:\.(?:pdf|png|jpg|jpeg))?)')
+TOKENS = re.compile(r'\\newif\s*\\if[A-Za-z@]+|' + TOKEN.pattern + r'|\$\$?',re.S)
+# A command immediately preceding the graphic might consume the control
+# sequence itself (for example \string\includegraphics or \let\includegraphics).
+NO_ARGUMENT = {r'\centering',r'\raggedleft',r'\raggedright',r'\hfill',r'\vfill',
+               r'\quad',r'\qquad',r'\noindent',r'\par',r'\newline',r'\\',r'\clearpage',
+               r'\newpage',r'\fi',r'\)',r'\]'}
+
+
+def resolve_graphic(path,files):
+    """Resolve only a literal, unique project image. Never search the host."""
+    match = NAME.fullmatch(path)
+    if not match:
+        return None
+    name = match[1]
+    if name.endswith(EXTENSIONS):
+        return name if name in files else None
+    matches = [name+ext for ext in EXTENSIONS if name+ext in files]
+    return matches[0] if len(matches)==1 else None
+
+
+def _filename(source,token):
+    pos = GAP.match(source,token.end()).end()
+    if not token[0].endswith('*') and source.startswith('*',pos):
+        pos = GAP.match(source,pos+1).end()
+    if source.startswith('[',pos):
+        depth = 0
+        for item in TOKEN.finditer(source,pos+1):
+            t = item[0]
+            if item[1] or t in COMMANDS or (not depth and t in ('[','}')):
+                return None
+            if t==']' and not depth:
+                pos = GAP.match(source,item.end()).end()
+                break
+            if t=='{':
+                depth += 1
+            elif t=='}':
+                depth -= 1
+        else:
+            return None
+    if source.startswith('{',pos):
+        end = source.find('}',pos+1)
+        if end>pos and NAME.fullmatch(source,pos+1,end):
+            return Figure(token.start(),pos+1,end)
+
+
+def scan_figures(source,main,styles=frozenset()):
+    """Yield command and filename offsets in Python string indices.
+
+    Restrict editing to the document body and supported wrappers. Wait for
+    matching ends before exposing images in floats or other environments.
+    """
+    if r'\includegraphics' not in source:
+        return
+    active = not main
+    env,pending = [],[]
+    pos = previous = depth = conditional = 0
+    math = None
+    option = False
+    takes_argument = False
+    while token := TOKENS.search(source,pos):
+        pos = token.end()
+        t,name = token[0],token[1]
+        if t.startswith('%'):
+            continue
+        adjacent = (t=='[' or t in COMMANDS) and GAP.fullmatch(source,previous,token.start())
+        argument = takes_argument and adjacent
+        takes_argument = not name and t.startswith('\\') and t not in NO_ARGUMENT
+        previous = pos
+        if conditional:
+            if t.startswith(r'\if'):
+                conditional += 1
+            elif t==r'\fi':
+                conditional -= 1
+        elif t=='{':
+            depth += 1
+        elif t=='}':
+            depth -= 1
+            if depth<0:
+                return
+        elif depth:
+            continue
+        elif math:
+            if t==math:
+                math = None
+        elif adjacent and t=='[':
+            option = True
+        elif option:
+            if t==']':
+                option = False
+        elif t in ('$', '$$', r'\(', r'\['):
+            math = {r'\(':r'\)',r'\[':r'\]'}.get(t,t)
+        elif t.startswith(r'\if') and t!=r'\ifthenelse':
+            conditional = 1
+        elif name and t.startswith(r'\begin'):
+            if name in RAW:
+                end = r'\end{'+name+'}'
+                stop = source.find(end,pos)
+                if stop<0:
+                    return
+                pos = stop+len(end)
+            elif name=='document':
+                active = True
+            elif active:
+                env.append(name)
+        elif name=='document' or t==r'\endinput':
+            return
+        elif name and active:
+            if not env or env.pop()!=name:
+                return
+            if not env:
+                yield from pending
+                pending.clear()
+        elif (active and t in COMMANDS and not argument and sum(e in FLOATS for e in env)<=1
+              and all(e in FLOATS or e in WRAPPERS or e in styles for e in env)):
+            graphic = _filename(source,token)
+            if graphic:
+                if env:
+                    pending.append(graphic)
+                else:
+                    yield graphic
+                previous = pos = graphic.end+1
+                takes_argument = False

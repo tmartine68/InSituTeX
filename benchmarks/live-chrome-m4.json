@@ -1,0 +1,7 @@
+{
+  "date": "2026-12-16",
+  "browser": "158.0.8127.89",
+  "mode": "headless Chrome, 1280x960, one-page sample, warm alternating insert and backspace",
+  "measurement": "synthetic keydown dispatch through ready state and two animation frame callbacks, milliseconds",
+  "runs": [95.8,50,49,51,49.4,50.2,50.1,50.3,50,50,49.7,50,49.4,50.9,49.2,50,50.8,50,50,48.9]
+}

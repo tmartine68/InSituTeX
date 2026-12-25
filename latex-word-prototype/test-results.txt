@@ -1,0 +1,13 @@
+test_ambiguous_prose_not_mapped (test_engine.TestEngine.test_ambiguous_prose_not_mapped) ... ok
+test_compile_error (test_engine.TestEngine.test_compile_error) ... ok
+test_local_mutation (test_engine.TestEngine.test_local_mutation) ... ok
+test_real_render_and_mapping (test_engine.TestEngine.test_real_render_and_mapping) ... ok
+test_api (test_http.HTTPTest.test_api) ... 127.0.0.1 - - [15/Dec/2026 21:22:06] "GET / HTTP/1.1" 200 -
+127.0.0.1 - - [15/Dec/2026 21:22:06] "GET /sample.tex HTTP/1.1" 200 -
+127.0.0.1 - - [15/Dec/2026 21:22:06] "POST /render HTTP/1.1" 200 -
+ok
+
+----------------------------------------------------------------------
+Ran 5 tests in 2.144s
+
+OK

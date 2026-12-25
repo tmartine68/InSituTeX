@@ -1,0 +1,92 @@
+import AppKit
+import WebKit
+
+extension Editor: NSMenuItemValidation {
+    func installMenus() {
+        let bar = NSMenu()
+        func menu(_ title: String) -> NSMenu {
+            let menu = NSMenu(title: title)
+            bar.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = menu
+            return menu
+        }
+        func item(_ menu: NSMenu, _ title: String, _ key: String, _ action: Selector) {
+            menu.addItem(withTitle: title, action: action, keyEquivalent: key)
+        }
+        func command(_ menu: NSMenu, _ title: String, _ id: String, _ key: String = "",
+                     _ modifiers: NSEvent.ModifierFlags = .command) {
+            let entry = menu.addItem(withTitle: title, action: #selector(performCommand), keyEquivalent: key)
+            entry.keyEquivalentModifierMask = modifiers
+            entry.representedObject = id
+            entry.target = self
+        }
+        let app = menu(editorName)
+        item(app, "About \(editorName)", "", #selector(NSApplication.orderFrontStandardAboutPanel(_:)))
+        app.addItem(.separator())
+        item(app, "Hide \(editorName)", "h", #selector(NSApplication.hide(_:)))
+        item(app, "Show All", "", #selector(NSApplication.unhideAllApplications(_:)))
+        app.addItem(.separator())
+        item(app, "Quit \(editorName)", "q", #selector(NSApplication.terminate(_:)))
+        let file = menu("File")
+        command(file, "Open…", "openTex", "o")
+        command(file, "Save As…", "saveTex", "s")
+        command(file, "Export PDF…", "savePdf", "e", [.command, .shift])
+        file.addItem(.separator())
+        item(file, "Close", "w", #selector(NSWindow.performClose(_:)))
+        let edit = menu("Edit")
+        command(edit, "Undo", "undo", "z")
+        command(edit, "Redo", "redo", "z", [.command, .shift])
+        edit.addItem(.separator())
+        command(edit, "Cut", "cut", "x")
+        command(edit, "Copy", "copy", "c")
+        command(edit, "Paste", "paste", "v")
+        command(edit, "Select All", "selectAll", "a")
+        edit.addItem(.separator())
+        command(edit, "Styles…", "styles")
+        command(edit, "Reference Library…", "library")
+        let insert = menu("Insert")
+        command(insert, "Equation…", "insertFormula")
+        command(insert, "Figure…", "insertFigure")
+        command(insert, "Table…", "insertTable")
+        command(insert, "Reference…", "insertRef")
+        command(insert, "Citation…", "cite")
+        let view = menu("View")
+        command(view, "Toggle LaTeX Source", "sourceToggle", "l", [.command, .option])
+        command(view, "Highlight Editable Text", "highlight")
+        view.addItem(.separator())
+        command(view, "Zoom In", "plus", "=")
+        command(view, "Zoom Out", "minus", "-")
+        command(view, "Fit to Width", "zoom", "0")
+        let windows = menu("Window")
+        item(windows, "Minimize", "m", #selector(NSWindow.performMiniaturize(_:)))
+        item(windows, "Zoom", "", #selector(NSWindow.performZoom(_:)))
+        NSApp.windowsMenu = windows
+        NSApp.mainMenu = bar
+    }
+
+    // Let native panels and WebKit text fields keep their own selection,
+    // clipboard and undo stack. Page edits use the source transaction history.
+    private func useResponder(_ id: String) -> Bool {
+        (field || window.attachedSheet != nil) &&
+            ["copy","cut","paste","selectAll","undo","redo"].contains(id)
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        guard let id = item.representedObject as? String else { return true }
+        if useResponder(id) { return true }
+        guard ready, window.attachedSheet == nil, id != "selectAll" else { return false }
+        return !dialog && !disabled.contains(id)
+    }
+
+    @objc private func performCommand(_ item: NSMenuItem) {
+        guard let id = item.representedObject as? String, validateMenuItem(item) else { return }
+        if useResponder(id) {
+            NSApp.sendAction(Selector(id + ":"), to: nil, from: item)
+            return
+        }
+        // Only a user-initiated Paste command can send text from the pasteboard.
+        let text = id == "paste" ? NSPasteboard.general.string(forType: .string) ?? "" : ""
+        web.callAsyncJavaScript("return window.pageTeXDesktop.command(id, text)",
+                                arguments: ["id": id, "text": text], in: nil, in: .page,
+                                completionHandler: nil)
+    }
+}

@@ -1,0 +1,54 @@
+--- a/src/engine/engine/xetex-xetex0.c
++++ b/src/engine/engine/xetex-xetex0.c
+@@ -16980,6 +16980,23 @@
+ }
+ 
+ 
++/* Paragraphs and restricted horizontal lists (including article's
++   author tabular) share the same literal-run proof. Do not tag merges. */
++static void pt_tag_word(int32_t p, int32_t file, int32_t row, int32_t col,
++                        int32_t count, const char *text)
++{
++    if (count <= 0 || count > 128 || NATIVE_NODE_length(p) != count)
++        return;
++    for (int i = 0; i < count; ++i)
++        if (NATIVE_NODE_text(p)[i] != text[i])
++            return;
++    int end = p + NATIVE_NODE_size(p);
++    mem[end-2].b32.s0 = file;
++    mem[end-2].b32.s1 = row;
++    mem[end-1].b32.s0 = col;
++    mem[end-1].b32.s1 = count;
++}
++
+ void
+ main_control(void)
+ {
+@@ -17871,17 +17888,7 @@
+                     do_locale_linebreaks(temp_ptr, main_h);
+                     if (pt_file > 0 && !temp_ptr && main_h == pt_count &&
+                         native_len == pt_count && !INTPAR(xetex_linebreak_locale)) {
+-                        int p = cur_list.tail;
+-                        int end = p + NATIVE_NODE_size(p);
+-                        int i = 0;
+-                        while (i < pt_count && NATIVE_NODE_text(p)[i] == pt_text[i])
+-                            ++i;
+-                        if (i == pt_count) {
+-                            mem[end-2].b32.s0 = pt_file;
+-                            mem[end-2].b32.s1 = pt_line;
+-                            mem[end-1].b32.s0 = pt_col;
+-                            mem[end-1].b32.s1 = pt_count;
+-                        }
++                        pt_tag_word(cur_list.tail, pt_file, pt_line, pt_col, pt_count, pt_text);
+                     }
+                     temp_ptr = temp_ptr + main_h;
+                     main_k = main_k - main_h;
+@@ -17968,6 +17975,8 @@
+                         while (main_p++ < for_end);
+                 }
+                 set_native_metrics(cur_list.tail, (INTPAR(xetex_use_glyph_metrics) > 0));
++                if (pt_file > 0 && main_k == pt_count)
++                    pt_tag_word(cur_list.tail, pt_file, pt_line, pt_col, pt_count, pt_text);
+             }
+         }
+ 

@@ -1,0 +1,307 @@
+--- a/src/engine/engine/xetex-xetexd.h
++++ b/src/engine/engine/xetex-xetexd.h
+@@ -349,6 +349,7 @@
+     int32_t limit; /* position of end of line in `buffer` */
+     int32_t name; /* string number: name of current file or magic value for terminal, etc. */
+     int32_t synctex_tag;
++    bool pt_paragraph_token;
+ } input_state_t;
+
+ /* Functions originating in texmfmp.c */
+--- a/src/engine/engine/xetex-xetex0.c
++++ b/src/engine/engine/xetex-xetex0.c
+@@ -4894,6 +4894,7 @@
+     input_ptr++;
+
+     cur_input.state = TOKEN_LIST;
++    cur_input.pt_paragraph_token = false;
+     cur_input.start = p;
+     cur_input.index = t;
+
+@@ -4985,6 +4986,7 @@
+         input_ptr++;
+     }
+     cur_input.state = TOKEN_LIST;
++    cur_input.pt_paragraph_token = false;
+     cur_input.start = p;
+     cur_input.index = BACKED_UP;
+     cur_input.loc = p;
+@@ -11173,7 +11175,12 @@
+     int32_t q;
+
+     l = NATIVE_NODE_SIZE + (n * sizeof(UTF16_code) + sizeof(memory_word) - 1) / sizeof(memory_word);
++    /* Two trailing words travel with TeX's ordinary node copies and snapshots.
++       Zero tag means the node has no proven direct source. */
++    l += 2;
+     q = get_node(l);
++    mem[q+l-2].b32.s0 = mem[q+l-2].b32.s1 = 0;
++    mem[q+l-1].b32.s0 = mem[q+l-1].b32.s1 = 0;
+     NODE_type(q) = WHATSIT_NODE;
+
+     if (INTPAR(xetex_generate_actual_text) > 0)
+@@ -12298,6 +12305,24 @@
+                                 do {
+                                     if (NODE_type(ppp) == WHATSIT_NODE) {
+                                         register int32_t for_end;
++                                        /* Packing rejoins discretionary slices. Keep an
++                                           origin only across contiguous source ranges. */
++                                        int a = ppp + NATIVE_NODE_size(ppp);
++                                        int b = pp + NATIVE_NODE_size(pp);
++                                        if (NATIVE_NODE_size(ppp) < NATIVE_NODE_SIZE + 3 ||
++                                            !mem[a-2].b32.s0 ||
++                                            mem[a-1].b32.s1 != NATIVE_NODE_length(ppp)) {
++                                            mem[b-2].b32.s0 = 0;
++                                        } else if (!total_chars) {
++                                            mem[b-2] = mem[a-2];
++                                            mem[b-1].b32.s0 = mem[a-1].b32.s0;
++                                            mem[b-1].b32.s1 = NATIVE_NODE_length(pp);
++                                        } else if (mem[b-2].b32.s0 &&
++                                            (mem[a-2].b32.s0 != mem[b-2].b32.s0 ||
++                                             mem[a-2].b32.s1 != mem[b-2].b32.s1 ||
++                                             mem[a-1].b32.s0 != mem[b-1].b32.s0 + total_chars)) {
++                                            mem[b-2].b32.s0 = 0;
++                                        }
+                                         k = 0;
+                                         for_end = mem[ppp + 4].b16.s1 - 1;
+                                         if (k <= for_end)
+@@ -16920,6 +16945,9 @@
+ void
+ main_control(void)
+ {
++    /* A contiguous direct run is a lossless encoding of its character tags. */
++    int32_t pt_file, pt_line, pt_col, pt_count;
++    char pt_text[128];
+     int32_t t;
+
+     if (LOCAL(every_job) != TEX_NULL)
+@@ -17162,7 +17190,12 @@
+     case VMODE + VALIGN:
+     case VMODE + EX_SPACE:
+     case VMODE + NO_BOUNDARY:
++        /* TeX pushes the first literal back while entering horizontal mode.
++           Only this specific replay inherits the input position. */
++        t = cur_input.state != TOKEN_LIST && !cur_cs &&
++            (cur_cmd == LETTER || cur_cmd == OTHER_CHAR);
+         back_input();
++        cur_input.pt_paragraph_token = t;
+         new_graf(true);
+         break;
+
+@@ -17516,6 +17549,26 @@
+         native_len = 0;
+
+ collect_native:
++        {
++            input_state_t origin = cur_input;
++            if (origin.state == TOKEN_LIST && origin.index == BACKED_UP &&
++                origin.pt_paragraph_token && input_ptr > 0)
++                origin = input_stack[input_ptr-1];
++            if (!native_len) {
++                pt_file = origin.synctex_tag;
++                pt_line = line;
++                pt_col = origin.loc - origin.start;
++            }
++            if (native_len >= 128 || origin.state == TOKEN_LIST || cur_cs != 0 ||
++                (cur_cmd != LETTER && cur_cmd != OTHER_CHAR) ||
++                origin.synctex_tag != pt_file || line != pt_line ||
++                origin.loc - origin.start != pt_col + native_len ||
++                origin.loc <= origin.start || cur_chr < 33 || cur_chr > 126 ||
++                buffer[origin.loc-1] != cur_chr)
++                pt_file = 0;
++            else
++                pt_text[native_len] = cur_chr;
++        }
+         main_s = SF_CODE(cur_chr) % 65536L;
+
+         if (main_s == 1000) {
+@@ -17623,6 +17676,7 @@
+         }
+
+ collected:
++        pt_count = native_len;
+         if ((font_mapping[main_f] != NULL)) {
+             main_k = apply_mapping(font_mapping[main_f], native_text, native_len);
+             native_len = 0;
+@@ -17762,6 +17816,20 @@
+                         main_ppp = LLIST_link(main_ppp);
+                 } else {
+                     do_locale_linebreaks(temp_ptr, main_h);
++                    if (pt_file > 0 && !temp_ptr && main_h == pt_count &&
++                        native_len == pt_count && !INTPAR(xetex_linebreak_locale)) {
++                        int p = cur_list.tail;
++                        int end = p + NATIVE_NODE_size(p);
++                        int i = 0;
++                        while (i < pt_count && NATIVE_NODE_text(p)[i] == pt_text[i])
++                            ++i;
++                        if (i == pt_count) {
++                            mem[end-2].b32.s0 = pt_file;
++                            mem[end-2].b32.s1 = pt_line;
++                            mem[end-1].b32.s0 = pt_col;
++                            mem[end-1].b32.s1 = pt_count;
++                        }
++                    }
+                     temp_ptr = temp_ptr + main_h;
+                     main_k = main_k - main_h;
+                     main_h = 0;
+--- a/src/engine/engine/xetex-linebreak.c
++++ b/src/engine/engine/xetex-linebreak.c
+@@ -74,6 +74,21 @@
+ /* "The active list ends where it begins" */
+ #define LAST_ACTIVE ACTIVE_LIST
+
++/* Hyphenation can split even words that fit on the final line.
++   Preserve literal slices only. Never assign an origin to an inserted dash. */
++static void pt_slice(int from, int to, int offset, bool shorten)
++{
++    int a = from + NATIVE_NODE_size(from);
++    int b = to + NATIVE_NODE_size(to);
++    if (NATIVE_NODE_size(from) < NATIVE_NODE_SIZE + 3 ||
++        !mem[a-2].b32.s0 || mem[a-1].b32.s1 != NATIVE_NODE_length(from) ||
++        offset + NATIVE_NODE_length(to) > NATIVE_NODE_length(from)) return;
++    mem[b-2] = mem[a-2];
++    mem[b-1].b32.s0 = mem[a-1].b32.s0 + offset;
++    mem[b-1].b32.s1 = NATIVE_NODE_length(to);
++    if (shorten) mem[a-1].b32.s1 = offset;
++}
++
+ static inline UnicodeScalar
+ get_native_usv(int32_t p, int32_t i) {
+     unsigned short c = NATIVE_NODE_text(p)[i];
+@@ -494,6 +509,7 @@
+                                         for (i = l; i < NATIVE_NODE_length(ha); i++)
+                                             NATIVE_NODE_text(q)[i - l] = NATIVE_NODE_text(ha)[i];
+
++                                        pt_slice(ha, q, l, true);
+                                         set_native_metrics(q, (INTPAR(xetex_use_glyph_metrics) > 0));
+                                         LLIST_link(q) = LLIST_link(ha);
+                                         LLIST_link(ha) = q;
+@@ -508,6 +524,7 @@
+                                     for (i = l; i < NATIVE_NODE_length(ha); i++)
+                                         NATIVE_NODE_text(q)[i - l] = NATIVE_NODE_text(ha)[i];
+
++                                    pt_slice(ha, q, l, true);
+                                     set_native_metrics(q, (INTPAR(xetex_use_glyph_metrics) > 0));
+                                     LLIST_link(q) = LLIST_link(ha);
+                                     LLIST_link(ha) = q;
+@@ -2163,6 +2180,7 @@
+                                     NATIVE_NODE_text(q)[i] = NATIVE_NODE_text(ha)[i + hyphen_passed];
+                                 while (i++ < for_end);
+                         }
++                        pt_slice(ha, q, hyphen_passed, false);
+                         set_native_metrics(q, (INTPAR(xetex_use_glyph_metrics) > 0));
+                         mem[s].b32.s1 = q;
+                         s = q;
+@@ -2187,6 +2205,7 @@
+                     NATIVE_NODE_text(q)[i] = NATIVE_NODE_text(ha)[i + hyphen_passed];
+                 while (i++ < for_end);
+         }
++        pt_slice(ha, q, hyphen_passed, false);
+         set_native_metrics(q, (INTPAR(xetex_use_glyph_metrics) > 0));
+         mem[s].b32.s1 = q;
+         s = q;
+--- a/src/engine/engine/xetex-shipout.c
++++ b/src/engine/engine/xetex-shipout.c
+@@ -738,6 +738,7 @@
+                         dvi_two(NATIVE_NODE_glyph(p));
+                         cur_h += BOX_width(p);
+                     } else {
++                        synctex_pagetex(p);
+                         if (NODE_subtype(p) == NATIVE_WORD_NODE_AT) {
+                             if (NATIVE_NODE_length(p) > 0 || NATIVE_NODE_glyph_info_ptr(p) != NULL) {
+                                 dvi_out(SET_TEXT_AND_GLYPHS);
+--- a/src/engine/engine/xetex-synctex.h
++++ b/src/engine/engine/xetex-synctex.h
+@@ -121,5 +121,6 @@
+
+ /*  For debugging purpose only    */
+ void synctex_current(void);
++void synctex_pagetex(int32_t p);
+
+ #  endif
+--- a/src/engine/engine/xetex-synctex.c
++++ b/src/engine/engine/xetex-synctex.c
+@@ -707,6 +707,36 @@
+ #   undef SYNCTEX_IGNORE
+ #   define SYNCTEX_IGNORE(NODE) (synctex_ctxt.flags.off || !INTPAR(synctex) || !synctex_ctxt.file)
+
++/* Private SyncTeX extension, scaled points. Reject substitutions and clusters. */
++void synctex_pagetex(int32_t p)
++{
++    if (SYNCTEX_IGNORE(nothing)) return;
++    int n = NATIVE_NODE_length(p);
++    int size = NATIVE_NODE_size(p);
++    if (!n || n > 128 || n != NATIVE_NODE_glyph_count(p) ||
++        size < NATIVE_NODE_SIZE + (n+3)/4 + 2) return;
++    int end = p + size;
++    int file = mem[end-2].b32.s0;
++    if (!file || mem[end-1].b32.s1 != n) return;
++    FixedPoint *xy = NATIVE_NODE_glyph_info_ptr(p);
++    if (!xy) return;
++    /* At most 128 ASCII codes and signed 32-bit positions. */
++    char record[4096];
++    int used = snprintf(record, sizeof record, "P[%d,%d,%d,%d,%d",
++        file, mem[end-2].b32.s1, mem[end-1].b32.s0,
++        SYNCTEX_CURV, SYNCTEX_CURH + BOX_width(p));
++    for (int i = 0; i < n; i++) {
++        int c = NATIVE_NODE_text(p)[i];
++        if (xy[i].y || (i && xy[i].x <= xy[i-1].x) ||
++            get_native_glyph(p,i) != map_char_to_glyph(NATIVE_NODE_font(p), c))
++            return;
++        used += snprintf(record+used, sizeof record-used, ",%d,%d", c, SYNCTEX_CURH + xy[i].x);
++    }
++    int len = ttstub_fprintf(synctex_ctxt.file, "%s]\n", record);
++    if (len > 0) synctex_ctxt.total_length += len;
++    else synctexabort();
++}
++
+ /*  this message should be sent to record information
+  synchronously for the current location    */
+ void
+--- a/src/frontend/main.c
++++ b/src/frontend/main.c
+@@ -921,6 +921,45 @@
+ {
+   fz_display_list *dl = send(render_page, ui->eng, ps->ctx, ui->page);
+   txp_renderer_set_contents(ps->ctx, ui->doc_renderer, dl);
++  if (dl) {
++    fz_pixmap *pix = fz_new_pixmap_from_display_list(ps->ctx, dl, fz_identity, fz_device_gray(ps->ctx), 0);
++    unsigned char digest[16];
++    fz_md5_pixmap(ps->ctx, pix, digest);
++    if (getenv("PAGETEX_GEOMETRY")) {
++      fz_stext_page *text = fz_new_stext_page_from_display_list(ps->ctx, dl, NULL);
++      printf("[\"geometry\",%d,[", ui->page);
++      int count = 0;
++      for (fz_stext_block *b = text->first_block; b; b = b->next)
++        if (b->type == FZ_STEXT_BLOCK_TEXT)
++          for (fz_stext_line *l = b->u.t.first_line; l; l = l->next)
++            for (fz_stext_char *c = l->first_char; c; c = c->next)
++              printf("%s[%d,%.4f,%.4f]", count++ ? "," : "", c->c, c->origin.x, c->origin.y);
++      puts("]]");
++      fz_drop_stext_page(ps->ctx, text);
++    }
++    fz_drop_pixmap(ps->ctx, pix);
++    fz_buffer *sync = NULL;
++    synctex_t *st = send(synctex, ui->eng, &sync);
++    if (sync && ui->page < synctex_page_count(st)) {
++      int first, last;
++      synctex_page_offset(ps->ctx, st, ui->page, &first, &last);
++      printf("[\"pagetex\",%d,[", ui->page);
++      int count = 0;
++      for (int pos = first; pos < last;) {
++        unsigned char *start = sync->data + pos;
++        unsigned char *nl = memchr(start, '\n', last-pos);
++        if (!nl) break;
++        if (nl-start > 2 && start[0]=='P' && start[1]=='[')
++          printf("%s%.*s", count++ ? "," : "", (int)(nl-start-1), start+1);
++        pos += nl-start+1;
++      }
++      puts("]]");
++    }
++    printf("[\"raster\",%d,\"", ui->page);
++    for (int i = 0; i < 16; i++) printf("%02x", digest[i]);
++    puts("\"]");
++    fflush(stdout);
++  }
+   fz_drop_display_list(ps->ctx, dl);
+   schedule_event(RENDER_EVENT);
+ }

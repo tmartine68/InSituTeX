@@ -1,0 +1,168 @@
+--- main.c
++++ browser.c
+@@ -156,7 +156,7 @@
+   if (send(get_status, ui->eng) != DOC_RUNNING)
+     return false;
+
+-  if (send(is_finishing, ui->eng))
++  if (getenv("PAGETEX_DIR") || send(is_finishing, ui->eng))
+     return true;
+
+   int need = send(page_count, ui->eng) <= ui->page;
+@@ -917,33 +917,71 @@
+   return (rgb[0] << 16) | (rgb[1] << 8) | (rgb[2]);
+ }
+
+-static void display_page(struct persistent_state *ps, ui_state *ui)
+-{
+-  fz_display_list *dl = send(render_page, ui->eng, ps->ctx, ui->page);
+-  txp_renderer_set_contents(ps->ctx, ui->doc_renderer, dl);
++static void publish_page(struct persistent_state *ps, ui_state *ui, int page, fz_display_list *dl)
++{
+   if (dl) {
+-    fz_pixmap *pix = fz_new_pixmap_from_display_list(ps->ctx, dl, fz_identity, fz_device_gray(ps->ctx), 0);
++    const char *dir = getenv("PAGETEX_DIR");
++    fz_matrix scale = dir ? fz_scale(2, 2) : fz_identity;
++    fz_rect bounds = fz_bound_display_list(ps->ctx, dl);
++    if (dir && (bounds.x1 > 2000 || bounds.y1 > 2000 || bounds.x0 || bounds.y0 ||
++                bounds.x1 <= 0 || bounds.y1 <= 0)) return;
++    fz_pixmap *pix = fz_new_pixmap_from_display_list(ps->ctx, dl, scale, fz_device_gray(ps->ctx), 0);
++    if (dir) {
++      char path[4096];
++      snprintf(path, sizeof path, "%s/page-%d.png", dir, page);
++      fz_save_pixmap_as_png(ps->ctx, pix, path);
++      printf("[\"size\",%d,%d,%d]\n", page, pix->w, pix->h);
++    }
+     unsigned char digest[16];
+     fz_md5_pixmap(ps->ctx, pix, digest);
+-    if (getenv("PAGETEX_GEOMETRY")) {
++    if (dir || getenv("PAGETEX_GEOMETRY")) {
+       fz_stext_page *text = fz_new_stext_page_from_display_list(ps->ctx, dl, NULL);
+-      printf("[\"geometry\",%d,[", ui->page);
++      printf("[\"geometry\",%d,[", page);
+       int count = 0;
+       for (fz_stext_block *b = text->first_block; b; b = b->next)
+         if (b->type == FZ_STEXT_BLOCK_TEXT)
+           for (fz_stext_line *l = b->u.t.first_line; l; l = l->next)
+-            for (fz_stext_char *c = l->first_char; c; c = c->next)
+-              printf("%s[%d,%.4f,%.4f]", count++ ? "," : "", c->c, c->origin.x, c->origin.y);
++            for (fz_stext_char *c = l->first_char; c; c = c->next) {
++              if (dir)
++                printf("%s[%.4f,%.4f,%.4f,%.4f,%.4f]", count++ ? "," : "", c->origin.x, c->origin.y, c->quad.ul.y, c->quad.ll.y, c->quad.ur.x);
++              else
++                printf("%s[%d,%.4f,%.4f]", count++ ? "," : "", c->c, c->origin.x, c->origin.y);
++            }
+       puts("]]");
+       fz_drop_stext_page(ps->ctx, text);
+     }
+     fz_drop_pixmap(ps->ctx, pix);
+     fz_buffer *sync = NULL;
+     synctex_t *st = send(synctex, ui->eng, &sync);
+-    if (sync && ui->page < synctex_page_count(st)) {
++    if (sync && page < synctex_page_count(st)) {
+       int first, last;
+-      synctex_page_offset(ps->ctx, st, ui->page, &first, &last);
+-      printf("[\"pagetex\",%d,[", ui->page);
++      synctex_page_offset(ps->ctx, st, page, &first, &last);
++      /* Forward only numeric SyncTeX horizontal boxes and math boundaries.
++         Keep nesting and direct prose markers to distinguish adjacent lines. */
++      if (dir) {
++        printf("[\"boxes\",%d,[", page);
++        int n = 0;
++        for (int pos = first; pos < last;) {
++          unsigned char *p = sync->data + pos;
++          unsigned char *nl = memchr(p, '\n', last-pos);
++          if (!nl) break;
++          pos += nl-p+1;
++          if (*p == ')' || *p == 'P') {
++            printf("%s[%d]", n++ ? "," : "", *p == ')' ? 0 : 3);
++          } else if ((*p == '(' || *p == '$') && nl-p < 160) {
++            char line[160];
++            memcpy(line,p,nl-p);
++            line[nl-p] = 0;
++            int f,r,x,y,w,h,d;
++            if (*p == '(' && sscanf(line,"(%d,%d:%d,%d:%d,%d,%d",&f,&r,&x,&y,&w,&h,&d)==7)
++              printf("%s[1,%d,%d,%d,%d,%d,%d,%d]",n++ ? "," : "",f,r,x,y,w,h,d);
++            if (*p == '$' && sscanf(line,"$%d,%d:%d,%d",&f,&r,&x,&y)==4)
++              printf("%s[2,%d,%d,%d,%d]",n++ ? "," : "",f,r,x,y);
++          }
++        }
++        puts("]]");
++      }
++      printf("[\"pagetex\",%d,[", page);
+       int count = 0;
+       for (int pos = first; pos < last;) {
+         unsigned char *start = sync->data + pos;
+@@ -955,11 +993,48 @@
+       }
+       puts("]]");
+     }
+-    printf("[\"raster\",%d,\"", ui->page);
++    printf("[\"raster\",%d,\"", page);
+     for (int i = 0; i < 16; i++) printf("%02x", digest[i]);
+     puts("\"]");
+     fflush(stdout);
+   }
++}
++
++static unsigned pending_revision, published_revision;
++
++/* The client sends exactly one change at a time. Publish all pages together
++   after the engine finishes, even if the image checksum stayed identical. */
++static void publish_revision(struct persistent_state *ps, ui_state *ui)
++{
++  if (pending_revision == published_revision || ps->paused ||
++      send(get_status, ui->eng) != DOC_TERMINATED) return;
++  published_revision = pending_revision;
++  fileentry_t *file = send(find_file, ui->eng, ps->ctx, "paper.tex");
++  if (!file || !file->edit_data) return;
++  unsigned char digest[32];
++  fz_sha256 state;
++  fz_sha256_init(&state);
++  fz_sha256_update(&state, file->edit_data->data, file->edit_data->len);
++  fz_sha256_final(&state, digest);
++  int pages = send(page_count, ui->eng);
++  if (pages <= 20)
++    for (int i = 0; i < pages; i++) {
++      fz_display_list *dl = send(render_page, ui->eng, ps->ctx, i);
++      publish_page(ps, ui, i, dl);
++      fz_drop_display_list(ps->ctx, dl);
++    }
++  printf("[\"complete\",%u,%d,\"", published_revision, pages);
++  for (int i = 0; i < 32; ++i) printf("%02x", digest[i]);
++  puts("\"]");
++  fflush(stdout);
++}
++
++static void display_page(struct persistent_state *ps, ui_state *ui)
++{
++  if (getenv("PAGETEX_DIR")) return;
++  fz_display_list *dl = send(render_page, ui->eng, ps->ctx, ui->page);
++  txp_renderer_set_contents(ps->ctx, ui->doc_renderer, dl);
++  publish_page(ps, ui, ui->page, dl);
+   fz_drop_display_list(ps->ctx, dl);
+   schedule_event(RENDER_EVENT);
+ }
+@@ -1039,6 +1114,7 @@
+
+     case EDIT_CHANGE:
+       interpret_change(ps, ui, &cmd.change);
++      if (getenv("PAGETEX_DIR")) ++pending_revision;
+       break;
+
+     case EDIT_THEME:
+@@ -1155,6 +1231,7 @@
+       break;
+
+     case EDIT_RESUME:
++      if (getenv("PAGETEX_DIR")) ++pending_revision;
+       ps->paused = false;
+       fprintf(stderr, "[command] resume: engine stepping enabled\n");
+       // Spawn the worker if -stream started paused (no-op otherwise)
+@@ -1387,5 +1464,6 @@
+       int before_page_count = send(page_count, ui->eng);
+       bool advance = !ps->paused && advance_engine(ps->ctx, ui);
+       send(finish_convergence, ui->eng, ps->ctx);
++      if (getenv("PAGETEX_DIR")) publish_revision(ps, ui);
+       int after_page_count = send(page_count, ui->eng);
+       fflush(stdout);
