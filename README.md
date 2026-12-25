@@ -76,6 +76,29 @@ service on `127.0.0.1:8768` and loads the current editor from the checkout.
   [research notes](FINDINGS.md) document the earlier feasibility work.
   Existing PageTeX style commands remain readable.
 
+## Acknowledgments and inspiration
+
+[BaKoMa TeX Word](https://ctan.org/pkg/bakoma) inspired the central idea
+behind In Situ TeX. Authors should be able to edit a typeset page directly
+and keep their manuscript in ordinary LaTeX files.
+
+- **[TeXpresso](https://github.com/let-def/texpresso)** by Frédéric Bour
+  powers incremental typesetting in In Situ TeX. Its engine includes
+  XeTeX code from [Tectonic](https://github.com/tectonic-typesetting/tectonic).
+  Our patches extend [SyncTeX](https://github.com/jlaurens/synctex)
+  to trace individual characters on the page back to the source.
+- **[SwiftLaTeX](https://github.com/SwiftLaTeX/SwiftLaTeX)** showed how a
+  click on typeset text could locate the original file, line and column.
+  Its [historical SVG viewer](https://github.com/SwiftLaTeX/SwiftLaTeX/blob/6b3dcdce70c154155985e9c7d209cb7b997f716b/editor/src/client/dviviewer.tsx#L392-L414)
+  inspired our independent implementation of character mapping.
+- **[Texpile](https://github.com/texpile/texpile)** influenced how we
+  preserve source during visual edits. Changing a sentence should leave
+  surrounding LaTeX commands, comments and spacing intact.
+
+We also thank the teams behind [MuPDF](https://mupdf.com/) and
+[PyMuPDF](https://github.com/pymupdf/PyMuPDF), which we use to render
+pages and locate text in PDFs.
+
 ## Tests
 
 Run these from the repository root after building. The Mac test uses
