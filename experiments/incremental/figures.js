@@ -75,33 +75,9 @@ async function readGraphic(file) {
     throw Error('Choose a valid PDF, PNG or JPEG file with a matching extension.');
   return encodeAsset(bytes);
 }
-// Follow only the preamble inputs already present in this project. A package
-// list may live in a shared setup file. Add at most one line in the root.
-function ensureGraphicx(files,root) {
-  const source=files[root], code=citationCode(source);
-  const begins=[...code.matchAll(/\\begin\s*\{document\}/g)];
-  if (begins.length!==1) throw Error('Could not find a unique document preamble. Check the main LaTeX file.');
-  const at=begins[0].index;
-  const visited=new Set([root]), pending=[code.slice(0,at)];
-  for (const preamble of pending) {
-    for (const m of preamble.matchAll(/\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\]\s*)?\{([^{}]+)\}/g))
-      if (m[1].split(',').some(pkg=>pkg.trim()==='graphicx')) return 0;
-    for (const m of preamble.matchAll(/\\input\s*\{(?:\.\/)?([^{}]+)\}/g)) {
-      const name=m[1].endsWith('.tex')?m[1]:m[1]+'.tex';
-      if (!visited.has(name) && Object.hasOwn(files,name)) {
-        visited.add(name);
-        pending.push(citationCode(files[name]));
-      }
-    }
-  }
-  const nl=source.match(/\r\n?|\n/)?.[0]??'\n';
-  const line='\\usepackage{graphicx}'+nl;
-  files[root]=source.slice(0,at)+line+source.slice(at);
-  return line.length;
-}
 function insertGraphic(field,project,name,caption,label) {
   const {root,files}=project, {file}=field;
-  const shift=ensureGraphicx(files,root);
+  const shift=ensurePackage(files,root,'graphicx');
   const at=field.start+(file===root?shift:0);
   const prefix='\\includegraphics[width=\\linewidth,height=.6\\textheight,keepaspectratio]{';
   const {next,bodyStart,captionStart,captionEnd,after}=

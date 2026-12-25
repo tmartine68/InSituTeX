@@ -18,11 +18,17 @@ header{height:62px}
 button{font:inherit;font-weight:500;gap:7px;color:inherit;border:1px solid transparent;white-space:nowrap;border-radius:7px;padding:8px 11px;background:transparent;cursor:pointer;justify-content:center}
 button:hover{background:#eef3f4}
 button:disabled{opacity:.38;cursor:default}
-button:focus-visible,textarea:focus-visible{outline:2px solid #148778}
+button:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px solid #148778}
 button[aria-pressed=true]{background:#dff2eb;color:var(--green)}
 #saveTex{background:var(--green);color:white}
 #saveTex:hover{background:#08483f}
 #savePdf{border-color:var(--edge)}
+.lineSpacing{display:flex;align-items:center;gap:7px;white-space:nowrap;color:var(--muted);font-size:13px;font-weight:500}
+.lineSpacing svg{width:18px;height:18px;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;fill:none}
+#spacing{font:inherit;color:var(--ink);background:white;border:1px solid var(--edge);border-radius:7px;padding:7px 6px;cursor:pointer}
+#spacing:not(:disabled):hover{background:#eef3f4}
+#spacing:disabled{cursor:default}
+#spacing:has(option:checked:not([value=original])){color:var(--green);background:#e7f5ef;border-color:#a9d2c5}
 button svg{width:17px;height:17px;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;fill:none}
 nav{height:48px;gap:6px;background:#fafbfc;font-size:13px}
 nav button{padding:6px 8px}
@@ -42,15 +48,15 @@ main{display:flex;height:calc(100dvh - 143px)}
 .page:hover .continueBody,.continueBody:focus-visible{opacity:1}
 .continueBody:hover{background:#e2f3ef}
 img{display:block;width:100%;pointer-events:none}
-.hit,.caret,.equation,.citation,.caption,.cell,.figure{position:absolute}
+.hit,.caret,.equation,.citation,.caption,.cell,.figure,.comment{position:absolute}
 .pendingInk{position:absolute;pointer-events:none;background:white;z-index:2}
-.equation,.citation,.caption,.cell,.figure{cursor:pointer;border-radius:3px}
-.equation:hover,.citation:hover,.caption:hover,.cell:hover,.figure:hover{background:#14877814;outline:1px dashed #148778}
+.equation,.citation,.caption,.cell,.figure,.comment{cursor:pointer;border-radius:3px}
+.equation:hover,.citation:hover,.caption:hover,.cell:hover,.figure:hover,.comment:hover{background:#14877814;outline:1px dashed #148778}
 /* One shield per page avoids invalidating tens of thousands of glyphs. */
 body:not([data-state=ready]) .page::after{content:"";position:absolute;inset:0;z-index:4;cursor:progress}
 .hit{cursor:text}
 .hit:hover{background:#339f9829}
-.show .hit,.show .caption,.show .cell,.show .figure{background:#00a6801c}
+.show .hit,.show .caption,.show .cell,.show .figure,.show .comment{background:#00a6801c}
 .show .cell.empty{outline:1px dashed #148778}
 .selection{position:absolute;pointer-events:none;background:#448ef066}
 .selection,.caret{scroll-margin-block:12px}
@@ -93,6 +99,7 @@ small{color:var(--muted);line-height:1.5}
   nav button{padding-inline:6px}
   nav .sep{margin-inline:2px}
 }
+@media(max-width:1050px){.lineSpacing span{display:none}}
 @media(max-width:920px){header,nav,footer{padding:0 9px;gap:4px}button{padding:7px;font-size:12px}.brand{font-size:21px}.optional{display:none}}
 @media(max-width:690px){
   #filename,.brand svg,#count,nav button svg+span{display:none}
@@ -114,8 +121,8 @@ dialog input,dialog select{width:100%;min-width:0;font:14px system-ui;color:inhe
 #styleApply{background:var(--green);color:white}
 #styleRemove{color:var(--green);margin-right:auto}
 #styleError{color:#942d1c}
-#numberControls>label{display:flex;align-items:center;gap:8px}
-#numberEquation{width:auto;margin:0;accent-color:var(--green)}
+#numberControls>label,#commentPlacement{display:flex;align-items:center;gap:8px}
+#numberEquation,#commentInline{width:auto;margin:0;accent-color:var(--green)}
 #labelControls{display:grid;gap:5px;margin-top:12px;overflow-wrap:anywhere}
 #citeDialog{width:min(540px,94vw)}
 #citeList{max-height:34vh;overflow:auto;border:1px solid var(--edge);border-radius:7px}
@@ -135,10 +142,10 @@ dialog input,dialog select{width:100%;min-width:0;font:14px system-ui;color:inhe
 #formulaMode input{width:auto;accent-color:var(--green);margin:0}
 #formulaMode label:has(:checked){background:white;color:var(--green);box-shadow:0 1px 3px #17293420}
 #formulaPreview:empty::before{content:"Type LaTeX below to preview your equation";color:var(--muted);font-weight:400}
-#formulaDialog{width:min(510px,94vw)}
+#formulaDialog,#commentDialog{width:min(510px,94vw)}
 #captionDialog,#figureDialog,#tableDialog{width:min(640px,94vw)}
-#formulaPreview,#captionPreview,#figurePreview,#tablePreview{background:white;min-height:84px;max-height:27vh;padding:15px;overflow:auto;border:1px solid var(--edge);border-radius:8px;display:grid;grid-template-columns:minmax(0,1fr);align-content:safe center;justify-items:center;gap:8px}
-#formulaPreview canvas,#captionPreview canvas,#figurePreview canvas,#tablePreview canvas{display:block;max-width:100%;height:auto}
+#formulaPreview,#commentPreview,#captionPreview,#figurePreview,#tablePreview{background:white;min-height:84px;max-height:27vh;padding:15px;overflow:auto;border:1px solid var(--edge);border-radius:8px;display:grid;grid-template-columns:minmax(0,1fr);align-content:safe center;justify-items:center;gap:8px}
+#formulaPreview canvas,#commentPreview canvas,#captionPreview canvas,#figurePreview canvas,#tablePreview canvas{display:block;max-width:100%;height:auto}
 #figurePreview{max-height:42vh}
 #figurePreview canvas{max-height:36vh;object-fit:contain}
 #figureName{min-width:0;overflow-wrap:anywhere}
@@ -148,13 +155,16 @@ dialog input,dialog select{width:100%;min-width:0;font:14px system-ui;color:inhe
 #tablePreview:empty::before{content:"Table preview";color:var(--muted);font-weight:400}
 #figureForm:has(#figureFields:not([hidden])) #figurePreview canvas{max-height:27vh}
 #figurePreview:empty::before{content:"Choose an image to preview your figure";color:var(--muted);font-weight:400}
-#previewStatus,#captionStatus,#figureStatus,#tableStatus{font-size:12px;font-weight:400;color:var(--green)}
-#previewSection,#captionPreviewSection,#figurePreviewSection,#tablePreviewSection{min-width:0;display:grid;gap:6px;font-size:13px;font-weight:500}
-#formulaForm,#captionForm,#figureForm,#tableForm{grid-template-columns:minmax(0,1fr)}
-#formulaInput,#captionInput{width:100%;resize:vertical;min-height:90px;max-height:45vh;font-size:15px}
-#captionInput{font:15px/1.5 system-ui;max-height:32vh}
-#formulaError,#captionError,#figureError,#tableError{color:#942d1c;background:#fff4ef;white-space:pre-wrap;overflow:auto;max-height:18vh;padding:10px;border-radius:6px}
-#formulaApply,#captionApply,#figureApply,#tableApply{background:var(--green);color:white;min-width:78px}
+#previewStatus,#commentStatus,#captionStatus,#figureStatus,#tableStatus{font-size:12px;font-weight:400;color:var(--green)}
+#previewSection,#commentPreviewSection,#captionPreviewSection,#figurePreviewSection,#tablePreviewSection{min-width:0;display:grid;gap:6px;font-size:13px;font-weight:500}
+#formulaForm,#commentForm,#captionForm,#figureForm,#tableForm{grid-template-columns:minmax(0,1fr)}
+#formulaInput,#commentInput,#captionInput{width:100%;resize:vertical;min-height:90px;max-height:45vh;font-size:15px}
+#commentInput,#captionInput{font:15px/1.5 system-ui;max-height:32vh}
+#formulaError,#commentError,#captionError,#figureError,#tableError{color:#942d1c;background:#fff4ef;white-space:pre-wrap;overflow:auto;max-height:18vh;padding:10px;border-radius:6px}
+#formulaApply,#commentApply,#captionApply,#figureApply,#tableApply{background:var(--green);color:white;min-width:78px}
+#commentPreview:empty::before{content:"Type a comment to preview it here";color:var(--muted);font-weight:400}
+#commentDelete{color:#a32f21;margin-right:auto}
+#commentDelete:hover{background:#fff0ed}
 #projectFile{border:1px solid var(--edge);padding:8px;border-radius:6px;font:inherit;max-width:100%}
 #folderDialog p{line-height:1.55;overflow-wrap:anywhere}
 #chooseFolder{background:var(--green);color:white}
@@ -180,7 +190,17 @@ body.starting > :not(#startup){display:none}
 <input id="openFile" type="file" accept=".tex,.bib,.bst,.pdf,.png,.jpg,.jpeg" multiple hidden>
 <button id="openTex" title="Open a LaTeX project or a BibTeX database"><svg viewBox="0 0 24 24"><path d="M3 18V5h7l2 3h9v4M3 19l3-8h16l-3 8z"/></svg>Open</button>
 <button id="sourceToggle" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="m7 6-6 6 6 6m10-12 6 6-6 6M14 4l-4 16"/></svg>LaTeX source</button>
-<button id="savePdf" disabled title="Compile a PDF with local XeLaTeX">Export PDF</button>
+<label class="lineSpacing" title="Change line spacing in the main LaTeX file. Default removes the global spacing preset.">
+<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3v18m-3-15 3-3 3 3M2 18l3 3 3-3M11 5h11M11 12h11M11 19h11"/></svg>
+<span>Line spacing</span>
+<select id="spacing" aria-label="Line spacing" disabled>
+<option value="original">Default</option>
+<option value="1">Single</option>
+<option value="1.5">1.5 lines</option>
+<option value="2">Double</option>
+</select>
+</label>
+<button id="savePdf" disabled title="Export a PDF with the selected line spacing">Export PDF</button>
 <button id="saveTex" disabled><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg><span id="saveLabel">Save .tex</span></button>
 </header>
 <nav>
@@ -188,6 +208,7 @@ body.starting > :not(#startup){display:none}
 <button id="insertFormula" aria-haspopup="dialog" title="Insert an equation at the text cursor"><b aria-hidden="true">∑</b> Equation</button>
 <button id="insertFigure" aria-haspopup="dialog" title="Insert a figure at the text cursor"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="9" r="1.5"/><path d="m4 18 5-5 3 3 4-5 5 6"/></svg>Figure</button>
 <button id="insertTable" aria-haspopup="dialog" title="Insert a table at the text cursor"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M3 15h18M9 4v16m6-16v16"/></svg>Table</button>
+<button id="insertComment" aria-haspopup="dialog" title="Add a comment at the cursor or after selected text"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-9l-5 4v-4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM8 9h8M8 13h5"/></svg>Comment</button>
 <button id="insertRef" aria-haspopup="dialog" title="Insert an equation, figure or table reference">Reference</button>
 <button id="cite" aria-haspopup="dialog" title="Insert a citation at the caret">Cite</button>
 <button id="library" aria-haspopup="dialog" title="Browse and edit BibTeX references"><svg viewBox="0 0 24 24"><path d="M3 4h4v16H3zM10 4h3v16h-3zM15 5l3-1 4 15-3 1z"/></svg>Library</button>
@@ -321,6 +342,24 @@ body.starting > :not(#startup){display:none}
 <button type="submit" id="tableApply" disabled>Insert table</button></div>
 </form>
 </dialog>
+<dialog id="commentDialog" aria-labelledby="commentTitle">
+<form id="commentForm">
+<h2 id="commentTitle">Add comment</h2>
+<div id="commentPreviewSection">
+<div class="sourceTitle">Preview<span class="spacer"></span><span id="commentStatus" role="status"></span></div>
+<div id="commentPreview" role="img" aria-label="Typeset comment"></div>
+</div>
+<label>Comment<textarea id="commentInput" rows="4" aria-describedby="commentHelp" placeholder="What needs attention?" autocapitalize="off" autocorrect="off" autofocus></textarea></label>
+<label id="commentPlacement"><input id="commentInline" type="checkbox">Place inline instead of in the margin</label>
+<small id="commentHelp">You can use LaTeX formatting. Comments appear in the exported PDF.</small>
+<small id="commentError" role="alert" hidden></small>
+<div class="sourceTitle">
+<button type="button" id="commentDelete">Delete comment</button>
+<span class="spacer"></span>
+<button type="button" id="commentCancel">Cancel</button>
+<button type="submit" id="commentApply">Add comment</button></div>
+</form>
+</dialog>
 <dialog id="captionDialog" aria-labelledby="captionTitle">
 <form id="captionForm">
 <h2 id="captionTitle">Edit caption</h2>
@@ -410,10 +449,11 @@ body.starting > :not(#startup){display:none}
 <button id="applySource">Apply source edits</button>
 </aside>
 </main>
-<footer><span id="count"></span><span id="hint">Drag or use Shift + arrows to select. Right-click or use Edit to cut and copy.</span><span class="spacer"></span><span class="optional" id="engineName">TeXpresso · Local · Trusted files only</span><a id="releaseSource" href="https://github.com/tmartine68/InSituTeX/releases/tag/v1.7.1" target="_blank" rel="noopener noreferrer">Source (AGPLv3)</a></footer>
+<footer><span id="count"></span><span id="hint">Drag or use Shift + arrows to select. Right-click or use Edit to cut and copy.</span><span class="spacer"></span><span class="optional" id="engineName">TeXpresso · Local · Trusted files only</span><a id="releaseSource" href="https://github.com/tmartine68/InSituTeX/releases/tag/v1.7.2" target="_blank" rel="noopener noreferrer">Source (AGPLv3)</a></footer>
 <div id="notice" role="alert" hidden></div>
 <script src="/heading-styles.js"></script>
 <script src="/scroll-sync.js"></script>
+<script src="/spacing.js"></script>
 <script src="/live.js"></script>
 <script src="/bib-fields.js"></script>
 <script src="/citations.js"></script>
@@ -421,6 +461,7 @@ body.starting > :not(#startup){display:none}
 <script src="/captions.js"></script>
 <script src="/figures.js"></script>
 <script src="/tables.js"></script>
+<script src="/comments.js"></script>
 <script>
 // A file preview has no TeX service or editor scripts. Keep the controls
 // hidden until they are wired, and never forward a local path or query.

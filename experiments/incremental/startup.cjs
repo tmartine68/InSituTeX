@@ -55,6 +55,17 @@ async function exercise(browser) {
   assert.equal(await page.getAttribute('#startLink','href'),url);
   await page.unroute(url);
 
+  // An older server can expose a new toolbar from disk without serving
+  // its new script. Keep saving available and explain the failed click.
+  await page.route('**/comments.js',route=>route.fulfill({status:404,body:''}));
+  await page.goto(url);
+  await page.waitForSelector('body[data-state=ready] .hit');
+  await page.click('#insertComment');
+  await page.waitForSelector('#notice');
+  assert.match(await page.textContent('#notice'),/comment editor did not load/i);
+  assert(await page.isEnabled('#saveTex'));
+  await page.unroute('**/comments.js');
+
   await page.route('**/sample.tex',route=>route.fulfill({status:404,body:'missing'}));
   await page.goto(url);
   await page.waitForSelector('body[data-state=error]');

@@ -69,7 +69,15 @@ extension ResolvedTools {
     var runtimeID: String {
         let target = URL(fileURLWithPath: texBin).resolvingSymlinksInPath().path
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
-        let parts = [root, python, searchPath, target, String(editorPort), build]
+        var parts = [root, python, searchPath, target, String(editorPort), build]
+        #if !INSITUTEX_BUNDLED
+        // The development launcher reads a live checkout. Refresh its
+        // service when the HTTP routes change between launches, even
+        // if the application build number stayed the same.
+        if let script = try? Data(contentsOf: URL(fileURLWithPath: serverScript)) {
+            parts.append(Data(SHA256.hash(data: script)).base64EncodedString())
+        }
+        #endif
         return SHA256.hash(data: Data(parts.joined(separator: "\0").utf8))
             .map { String(format: "%02x", $0) }.joined()
     }

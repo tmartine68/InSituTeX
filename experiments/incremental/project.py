@@ -86,7 +86,7 @@ def sync_boxes(path, names, frames):
 
 def collect(folder,diagnostic,root,files,previous,records,sync):
     output = folder/(root[:-4]+'.pdf')
-    targets = ('hits','equations','citations','captions','cells','figures')
+    targets = ('hits','equations','citations','captions','cells','figures','comments')
     pages,frames = [],[]
     with pymupdf.open(output) as document:
         check_page_count(len(document))
@@ -126,6 +126,7 @@ def collect(folder,diagnostic,root,files,previous,records,sync):
             page['captions'].clear()
             page['cells'].clear()
             page['figures'].clear()
+            page['comments'].clear()
     for i,item in enumerate(pages):
         geometry = [item[k] for k in ('width','height',*targets)]
         item['mapping'] = sha256(json.dumps(geometry,separators=(',',':')).encode()).hexdigest()

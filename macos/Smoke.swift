@@ -47,6 +47,40 @@ import WebKit
     }
     try png.write(to: URL(fileURLWithPath: ".local/mac-smoke.png"))
 
+    guard let spacing = NSApp.mainMenu?.item(withTitle: "View")?.submenu?.item(withTitle: "Line Spacing")?.submenu,
+          spacing.items.map(\.title) == ["Default", "Single", "1.5 Lines", "Double"]
+    else { throw failure("Missing View → Line Spacing choices") }
+    let presets = [("Single", "1", "setstretch{1}"), ("1.5 Lines", "1.5", "onehalfspacing"),
+                   ("Double", "2", "doublespacing")]
+    for (index, (title, value, command)) in presets.enumerated() {
+        spacing.update()
+        guard let item = spacing.item(withTitle: title), item.isEnabled, item.state == .off
+        else { throw failure("Could not choose line spacing \(title)") }
+        spacing.performActionForItem(at: spacing.index(of: item))
+        try await check(#"""
+            $('spacing').value === '\#(value)' && rendered === revision &&
+            input.value === doc.source && undoStack.length === \#(index + 1) &&
+            doc.source.split('\\usepackage{setspace}').length === 2 &&
+            doc.source.split('\\begin{document}')[0].includes('\\\#(command)') &&
+            doc.source.match(/\\(?:setstretch|onehalfspacing|doublespacing)\b/g)?.length === 1
+            """#, edited: true)
+        spacing.update()
+        guard spacing.items.filter({ $0.state == .on }).map(\.title) == [title]
+        else { throw failure("Incorrect line spacing checkmark") }
+    }
+    for (index, value) in ["1.5", "1", "original"].enumerated() {
+        try editMenu("Undo")
+        try await check("""
+            $('spacing').value === '\(value)' && rendered === revision &&
+            input.value === doc.source && undoStack.length === \(2 - index)
+            """, edited: value != "original")
+    }
+    try await check("doc.source === sample && !undoStack.length", edited: false)
+    spacing.update()
+    guard spacing.items.filter({ $0.state == .on }).map(\.title) == ["Default"]
+    else { throw failure("Undo did not restore the default spacing checkmark") }
+    print("Passed native Line Spacing menu, source edits, checkmarks and exact undo.")
+
     // Use the mapped glyph box and dispatch only to this test window.
     let point = try await web.evaluateJavaScript("""
         (() => {
@@ -66,6 +100,20 @@ import WebKit
         window.sendEvent(event)
     }
     try await check("Number(pages.querySelector('.caret')?.dataset.offset) === sample.indexOf('molecule')")
+    guard let insert = NSApp.mainMenu?.item(withTitle: "Insert")?.submenu,
+          let comment = insert.item(withTitle: "Comment…") else { throw failure("Missing Insert → Comment") }
+    insert.update()
+    guard comment.isEnabled else { throw failure("Insert → Comment is disabled") }
+    insert.performActionForItem(at: insert.index(of: comment))
+    try await check("$('commentDialog').open && document.activeElement === $('commentInput')")
+    _ = try await web.evaluateJavaScript("""
+        $('commentInput').value = 'Check units.';
+        $('commentInput').dispatchEvent(new Event('input', {bubbles:true}));
+        $('commentApply').click()
+        """)
+    try await check("!$('commentDialog').open && pages.querySelector('.comment') && doc.source.includes('\\\\todo{Check units.}molecule')", edited: true)
+    try editMenu("Undo")
+    try await check("doc.source === sample && !pages.querySelector('.comment') && document.activeElement === canvas", edited: false)
     for type in [NSEvent.EventType.keyDown, .keyUp] {
         guard let event = NSEvent.keyEvent(with: type, location: location, modifierFlags: [],
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,

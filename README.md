@@ -4,7 +4,7 @@
 revise it, double-click an equation to edit its LaTeX, or open the source
 alongside the page. Both views edit the same ordinary `.tex` files.
 
-![In Situ TeX showing an editable title, paragraphs and a numbered equation in the sample manuscript](docs/in-situ-tex.png)
+![In Situ TeX showing the Comment and Line spacing controls above the typeset sample manuscript](docs/in-situ-tex.png)
 
 In Situ TeX is an experimental macOS word processor. It runs locally in its
 own window using AppKit, WebKit and a TeX engine. No account is required.
@@ -15,7 +15,7 @@ own window using AppKit, WebKit and a TeX engine. No account is required.
 
 ## Download for Mac
 
-[**Download In Situ TeX 1.7.1 for Apple Silicon**](https://github.com/tmartine68/InSituTeX/releases/download/v1.7.1/InSituTeX-1.7.1-macOS-arm64.dmg)
+[**Download In Situ TeX 1.7.2 for Apple Silicon**](https://github.com/tmartine68/InSituTeX/releases/download/v1.7.2/InSituTeX-1.7.2-macOS-arm64.dmg)
 · [All releases and source downloads](https://github.com/tmartine68/InSituTeX/releases)
 
 1. Use an Apple Silicon Mac with macOS 26 or later and a full
@@ -25,7 +25,7 @@ own window using AppKit, WebKit and a TeX engine. No account is required.
    includes the editor, its Python runtime and its incremental TeX engines.
    You can use it without Homebrew, Xcode or a copy of this repository.
 
-The 1.7.1 app and disk image are signed with Developer ID and notarized by
+The 1.7.2 app and disk image are signed with Developer ID and notarized by
 Apple. macOS may still ask you to confirm the first launch of a downloaded
 app. The release includes SHA-256 checksums and corresponding source.
 
@@ -39,7 +39,11 @@ app. The release includes SHA-256 checksums and corresponding source.
    Use **Insert** for equations, figures, tables, cross-references and citations.
 4. Choose **Edit → Styles** to format a title, heading or paragraph.
    **Edit → Reference Library** edits existing BibTeX entries.
-5. **⌘S** saves a copy as a LaTeX file or a ZIP containing the project.
+5. Select a phrase and click **Comment**. Double-click the typeset note to
+   edit or delete it. Visible notes appear in exported PDFs.
+6. Choose **View → Line Spacing → Double**, then open the LaTeX source to
+   see the spacing command in the main file. **⌘Z** undoes the change.
+7. **⌘S** saves a copy as a LaTeX file or a ZIP containing the project.
    **⇧⌘E** exports a PDF. Save before quitting. Reopening the last trusted
    file does not recover unsaved work.
 
@@ -136,6 +140,45 @@ The app starts or reuses a local
 service on `127.0.0.1:8768` and loads the current editor from the checkout.
 
 ## How it works and current limits
+
+### Line spacing
+
+Choose **Single**, **1.5 lines** or **Double** in the toolbar, or use
+**View → Line Spacing** on the Mac. This edits the main LaTeX file, even
+when the cursor is in an included chapter. Save the document or project
+ZIP to keep the setting. The page, exported PDF and external XeLaTeX
+compilation all use the same source.
+
+For example, choosing Double in a new document adds these two lines
+before `\begin{document}` in the main file.
+
+```latex
+\usepackage{setspace}
+\doublespacing
+```
+
+The control reads standard global presets from the source, including
+when you reopen a file or apply a manual edit. **Default** removes the
+active preset and keeps the package available for other uses. **Undo**
+reverses the entire change, including any package insertion. Custom
+spacing, local environments and shared setup files stay intact. For
+ambiguous settings, edit the LaTeX directly. If `setspace` is missing,
+you can install it in Settings.
+
+### Comments
+
+Select body text or place the cursor in a paragraph. Choose
+**Insert → Comment…** or click **Comment** in the toolbar. A selection
+stays intact and the note follows it. Preview the note in the margin, or choose
+inline placement for narrow margins. Double-click a typeset note to edit
+it or choose **Delete comment**. Undo restores a deleted note.
+
+Comments use standard LaTeX `\todo{…}` and `\todo[inline]{…}`. The first
+insertion adds `\usepackage{todonotes}` to the main file if needed. Notes
+appear in PDF exports. Hidden or ambiguous notes and custom macros may
+require source editing.
+
+### Editing and typesetting
 
 - The [Mac app](macos/) provides native windows, menus and file dialogs.
   The [editor and engine adapters](experiments/incremental/) map clicks on

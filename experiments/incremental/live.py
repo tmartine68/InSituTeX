@@ -233,10 +233,12 @@ class Handler(BaseHTTPRequestHandler):
                  '/library.css':(HERE/'library.css','text/css; charset=utf-8'),
                  '/citations.js':(HERE/'citations.js','application/javascript; charset=utf-8'),
                  '/captions.js':(HERE/'captions.js','application/javascript; charset=utf-8'),
+                 '/comments.js':(HERE/'comments.js','application/javascript; charset=utf-8'),
                  '/figures.js':(HERE/'figures.js','application/javascript; charset=utf-8'),
                  '/tables.js':(HERE/'tables.js','application/javascript; charset=utf-8'),
                  '/heading-styles.js':(HERE/'heading-styles.js','application/javascript; charset=utf-8'),
                  '/scroll-sync.js':(HERE/'scroll-sync.js','application/javascript; charset=utf-8'),
+                 '/spacing.js':(HERE/'spacing.js','application/javascript; charset=utf-8'),
                  '/live.js':(HERE/'live.js','application/javascript; charset=utf-8'),
                  '/sample.tex':(SAMPLE,'text/plain; charset=utf-8')}
         if self.path not in files:

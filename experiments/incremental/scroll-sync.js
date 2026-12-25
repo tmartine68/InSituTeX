@@ -22,7 +22,7 @@ function createScrollLink() {
     layout.data.pages.forEach((p,i)=>{
       const rect=pages.children[i].getBoundingClientRect();
       const lines=new Map();
-      for (const items of [p.hits,p.equations,p.captions,p.cells,p.citations,p.figures]) {
+      for (const items of [p.hits,p.equations,p.captions,p.cells,p.citations,p.figures,p.comments]) {
         for (const item of items??[]) {
           const name=(items===p.hits?item[5]:item[6])??doc.name;
           const mid=(item[2]+item[4])/2;
@@ -140,6 +140,36 @@ function createScrollLink() {
     remember(to);
   }
 
+  // Reflow can move the line being read several pages. Follow a visible
+  // caret or a line near the middle, even when it belongs to another file.
+  function readingPosition() {
+    if (!pageLayout) return;
+    const rect=canvas.getBoundingClientRect();
+    const caret=pages.querySelector('.caret')?.getBoundingClientRect();
+    if (caret && caret.top>=rect.top && caret.bottom<=rect.bottom)
+      return {caret:true,y:caret.top-rect.top};
+    indexPages();
+    const center=canvas.scrollTop+canvas.clientHeight/2;
+    let near;
+    for (const row of rows)
+      if (!near || Math.abs(row.pageY-center)<Math.abs(near.pageY-center)) near=row;
+    if (near) return {...near,y:near.pageY-canvas.scrollTop};
+  }
+  function restorePosition(point) {
+    if (!point) return;
+    const top=canvas.getBoundingClientRect().top;
+    if (point.caret) {
+      const caret=pages.querySelector('.caret');
+      if (caret) canvas.scrollTop+=caret.getBoundingClientRect().top-top-point.y;
+    } else {
+      const g=filePositions.get(point.name)?.get(point.offset);
+      if (!g) return;
+      const rect=g.page.getBoundingClientRect();
+      canvas.scrollTop+=rect.top-top+(g.y+g.bottom)*rect.height/(2*g.p.height)-point.y;
+    }
+    remember(canvas);
+  }
+
   // Scroll events arrive asynchronously, including those from our own
   // caret, selection and zoom operations. Remember the actual clamped
   // position so that a genuine immediate reversal is still accepted.
@@ -165,5 +195,5 @@ function createScrollLink() {
     if (measure.firstChild) measure.replaceChildren();
     if (!$('sourcePanel').hidden) remember();
   }
-  return {remember,restore,reset,get file(){return browsing?.name??doc.name;}};
+  return {remember,restore,reset,readingPosition,restorePosition,get file(){return browsing?.name??doc.name;}};
 }

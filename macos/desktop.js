@@ -11,7 +11,8 @@
       edited: saved !== (doc.project?.files ?? doc.source) || draft(),
       dialog: !!document.querySelector('dialog[open]'),
       field: !!document.activeElement?.matches('textarea,input,[contenteditable=true]'),
-      disabled: ['saveTex','savePdf','undo','redo'].filter(id => $(id).disabled)
+      spacing: $('spacing')?.value ?? 'original',
+      disabled: ['saveTex','savePdf','undo','redo','spacing'].filter(id => !$(id) || $(id).disabled)
     };
     const key = JSON.stringify(state);
     if (key === previous) return;
@@ -71,6 +72,12 @@
         focusPage();
         dispatchKey({text: pasteText});
       }
+    } else if (id.startsWith('spacing:')) {
+      const picker = $('spacing'), value = id.slice('spacing:'.length);
+      if (!picker || picker.disabled || picker.value === value ||
+          !Array.from(picker.options).some(option => option.value === value)) return;
+      picker.value = value;
+      picker.dispatchEvent(new Event('change', {bubbles:true}));
     } else if (id !== 'selectAll') {
       $(id).click();
     }

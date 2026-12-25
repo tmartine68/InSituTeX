@@ -63,13 +63,20 @@ def _filename(source,token):
 
 
 def scan_figures(source,main,styles=frozenset()):
-    """Yield command and filename offsets in Python string indices.
-
-    Restrict editing to the document body and supported wrappers. Wait for
-    matching ends before exposing images in floats or other environments.
-    """
+    """Yield command and filename offsets in Python string indices."""
     if r'\includegraphics' not in source:
         return
+    def allowed(env):
+        return (sum(e in FLOATS for e in env)<=1
+                and all(e in FLOATS or e in WRAPPERS or e in styles for e in env))
+    yield from scan_commands(source,main,COMMANDS,_filename,allowed)
+
+
+def scan_commands(source,main,commands,parse,allowed,no_argument=NO_ARGUMENT):
+    """Scan literal commands in prose, excluding definitions and arguments.
+
+    Wait for matching ends before exposing objects in nested environments.
+    """
     active = not main
     env,pending = [],[]
     pos = previous = depth = conditional = 0
@@ -81,9 +88,9 @@ def scan_figures(source,main,styles=frozenset()):
         t,name = token[0],token[1]
         if t.startswith('%'):
             continue
-        adjacent = (t=='[' or t in COMMANDS) and GAP.fullmatch(source,previous,token.start())
+        adjacent = (t=='[' or t in commands) and GAP.fullmatch(source,previous,token.start())
         argument = takes_argument and adjacent
-        takes_argument = not name and t.startswith('\\') and t not in NO_ARGUMENT
+        takes_argument = not name and t.startswith('\\') and t not in no_argument
         previous = pos
         if conditional:
             if t.startswith(r'\if'):
@@ -129,13 +136,12 @@ def scan_figures(source,main,styles=frozenset()):
             if not env:
                 yield from pending
                 pending.clear()
-        elif (active and t in COMMANDS and not argument and sum(e in FLOATS for e in env)<=1
-              and all(e in FLOATS or e in WRAPPERS or e in styles for e in env)):
-            graphic = _filename(source,token)
-            if graphic:
+        elif active and t in commands and not argument and allowed(env):
+            field = parse(source,token)
+            if field:
                 if env:
-                    pending.append(graphic)
+                    pending.append(field)
                 else:
-                    yield graphic
-                previous = pos = graphic.end+1
+                    yield field
+                previous = pos = field.end+1
                 takes_argument = False

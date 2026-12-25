@@ -51,11 +51,17 @@ extension Editor: NSMenuItemValidation {
         command(insert, "Equation…", "insertFormula")
         command(insert, "Figure…", "insertFigure")
         command(insert, "Table…", "insertTable")
+        command(insert, "Comment…", "insertComment")
         command(insert, "Reference…", "insertRef")
         command(insert, "Citation…", "cite")
         let view = menu("View")
         command(view, "Toggle LaTeX Source", "sourceToggle", "l", [.command, .option])
         command(view, "Highlight Editable Text", "highlight")
+        let spacing = NSMenu(title: "Line Spacing")
+        view.addItem(withTitle: spacing.title, action: nil, keyEquivalent: "").submenu = spacing
+        for (title, value) in [("Default", "original"), ("Single", "1"), ("1.5 Lines", "1.5"), ("Double", "2")] {
+            command(spacing, title, "spacing:\(value)")
+        }
         view.addItem(.separator())
         command(view, "Zoom In", "plus", "=")
         command(view, "Zoom Out", "minus", "-")
@@ -73,15 +79,18 @@ extension Editor: NSMenuItemValidation {
     @objc private func showSource() {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
         let base = "https://github.com/tmartine68/InSituTeX"
+        let localBuild = Bundle.main.object(forInfoDictionaryKey: "InSituTeXLocalBuild") as? Bool == true
         let panel = NSAlert()
         panel.messageText = "In Situ TeX \(version)"
-        panel.informativeText = "You can share and modify In Situ TeX under the GNU Affero General Public License, version 3. It comes without warranty. The release includes the corresponding source and build instructions."
-        panel.addButton(withTitle: "View Release and Source")
+        panel.informativeText = "You can share and modify In Situ TeX under the GNU Affero General Public License, version 3. It comes without warranty. " +
+            (localBuild ? "This local build may include changes beyond the latest public release." :
+                "The release includes the corresponding source and build instructions.")
+        panel.addButton(withTitle: localBuild ? "View Public Releases" : "View Release and Source")
         panel.addButton(withTitle: "Close")
         panel.addButton(withTitle: "View License")
         let choice = panel.runModal()
         if choice == .alertFirstButtonReturn {
-            NSWorkspace.shared.open(URL(string: base + "/releases/tag/v" + version)!)
+            NSWorkspace.shared.open(URL(string: base + (localBuild ? "/releases" : "/releases/tag/v" + version))!)
         } else if choice == .alertThirdButtonReturn {
             let local = Bundle.main.resourceURL!.appendingPathComponent("Notices/LICENSE")
             NSWorkspace.shared.open(FileManager.default.fileExists(atPath: local.path)
@@ -99,11 +108,13 @@ extension Editor: NSMenuItemValidation {
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         guard let id = item.representedObject as? String else { return true }
+        let spacing = id.hasPrefix("spacing:")
+        if spacing { item.state = id == "spacing:\(lineSpacing)" ? .on : .off }
         guard settings?.applying != true else { return false }
         if useResponder(id) { return true }
         guard ready, settings?.window?.isKeyWindow != true, settings?.window?.attachedSheet == nil,
               window.attachedSheet == nil, id != "selectAll" else { return false }
-        return !dialog && !disabled.contains(id)
+        return !dialog && !disabled.contains(spacing ? "spacing" : id)
     }
 
     @objc private func performCommand(_ item: NSMenuItem) {

@@ -33,6 +33,7 @@ First page.
             self.assertNotIn('captions',update[0])
             self.assertNotIn('cells',update[0])
             self.assertNotIn('figures',update[0])
+            self.assertNotIn('comments',update[0])
             self.assertIn('image',update[1])
             result = [{**(before[i] if i<len(before) else {}),**p}
                       for i,p in enumerate(update)]

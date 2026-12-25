@@ -10,14 +10,16 @@ let lines=[], stops=[], byOffset=new Map(), preferredX=null;
 const pendingKeys=[];
 const hint = $('hint').textContent;
 const scrollLink=createScrollLink();
-// Standalone tables, captions and bibliographies need the project mapping pass.
+// Standalone objects like tables and comments need the project mapping pass.
 // Keep the save format and the undo history as a single .tex file.
 function usesProjectEngine(source=doc.source,project=doc.project) {
   return !!project || /\\begin\s*\{(?:thebibliography|tabular\*?)\}/.test(source) ||
+    ((source.includes('\\todo') || source.includes('todonotes')) &&
+     /\\todo(?![a-zA-Z@])|\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\]\s*)?\{[^{}]*\btodonotes\b/.test(citationCode(source))) ||
     (source.includes('\\caption') && /\\begin\s*\{(?:figure|table)\*?\}/.test(source));
 }
 function pageHint() {
-  return usesProjectEngine()?'Double-click a figure, table cell, caption, citation or equation to edit it.':hint;
+  return usesProjectEngine()?'Double-click a comment, figure, cell, caption, citation or equation to edit it.':hint;
 }
 function notice(text, permanent=false) {
   clearTimeout(timer);
@@ -25,11 +27,22 @@ function notice(text, permanent=false) {
   $('notice').textContent = text;
   if (!permanent) timer = setTimeout(() => $('notice').hidden=true, 3400);
 }
+// A development server can serve fresh HTML while its older Python
+// process still lacks the route for a newly added editor script.
+function requestComment(target) {
+  if (typeof openComment!=='function')
+    return notice('The comment editor did not load. Save your work, then reopen In Situ TeX or restart the local server and reload this page.',true);
+  openComment(target);
+}
+$('insertComment').onclick=()=>requestComment();
 function draft() { return !input.readOnly && !$('sourcePanel').hidden && input.value !== doc.source.replace(/\r\n?/g,'\n'); }
 function controls() {
   $('undo').disabled = !undoStack.length || draft();
   $('redo').disabled = !redoStack.length || draft();
   $('savePdf').disabled = exporting || revision!==rendered || draft();
+  const main=doc.project?.files[doc.project.root]??doc.source;
+  $('spacing').value=typeof documentSpacing==='undefined'?'original':documentSpacing.inspect(main).value;
+  $('spacing').disabled = !doc.source || exporting || draft() || document.body.dataset.state==='busy';
   $('saveTex').disabled = (!sample && !revision) || draft();
   $('reset').disabled = !sample;
   const project=doc.project;
@@ -53,7 +66,7 @@ function status(state,text) {
   $('status').textContent=text;
   controls();
 }
-function edit(next, stack=undoStack, prepared) {
+function edit(next, stack=undoStack, prepared, reflow) {
   clearFeedback();
   clearSelection();
   stack.push(doc);
@@ -67,21 +80,45 @@ function edit(next, stack=undoStack, prepared) {
   clearTimeout(typingTimer);
   // A project render runs three XeLaTeX passes. Coalesce a typing burst
   // while still applying and recording each source splice immediately.
-  if (!inFlight && usesProjectEngine() && doc.cursor && stack===undoStack && !prepared)
+  if (!inFlight && usesProjectEngine() && doc.cursor && stack===undoStack && !prepared && !reflow)
     typingTimer=setTimeout(()=>render(),160);
-  else if (!inFlight) render(prepared);
+  else if (!inFlight) render(prepared,reflow);
 }
-function change(source,cursor=null,name=doc.name,prepared,project=doc.project) {
+function change(source,cursor=null,name=doc.name,prepared,project=doc.project,reflow) {
   if (!cursor) pendingKeys.length=0;
   if (source===doc.source && name===doc.name && project===doc.project) return;
   if (project && project.files[name]!==source) project={...project,files:{...project.files,[name]:source}};
   redoStack.length=0;
-  edit({source,cursor,name,project},undoStack,prepared);
+  edit({source,cursor,name,project},undoStack,prepared,reflow);
 }
 function undo() { pendingKeys.length=0; if (!draft() && undoStack.length) edit(undoStack.pop(),redoStack); }
 function redo() { pendingKeys.length=0; if (!draft() && redoStack.length) edit(redoStack.pop()); }
 $('undo').onclick=undo;
 $('redo').onclick=redo;
+$('spacing').onchange=()=>{
+  if ($('spacing').disabled || draft() || inFlight) return controls();
+  try {
+    if (typeof documentSpacing==='undefined')
+      throw Error('The spacing editor did not load. Save your work and reopen In Situ TeX.');
+    const root=doc.project?.root??doc.name;
+    const files=doc.project?.files??{[root]:doc.source};
+    const patch=documentSpacing.change(files,root,$('spacing').value);
+    if (!patch) return controls();
+    const project=doc.project && {...doc.project,files:{...files,[root]:patch.source}};
+    // Keep the active chapter and translate only positions in the edited file.
+    const map=doc.name===root?patch.map:offset=>offset;
+    // Keystrokes during reflow must wait for fresh glyph boundaries.
+    const cursor=doc.cursor && {offset:map(doc.cursor.offset),paragraph:doc.cursor.paragraph,awaitingLayout:true};
+    if (cursor?.paragraph!=null) cursor.paragraph=map(cursor.paragraph);
+    const range=selection?.safe && {a:map(selection.a),b:map(selection.b),from:map(selection.from)};
+    if ($('sourcePanel').hidden) focusPage();
+    change(project?.files[doc.name]??patch.source,cursor,doc.name,undefined,project,
+           {file:doc.name,range,root,map:patch.map});
+  } catch (error) {
+    controls();
+    notice(error.message,true);
+  }
+};
 function post(url,source,revision,previous,project=doc.project) {
   if (!project && usesProjectEngine(source,project))
     project={root:doc.name,files:{[doc.name]:source}};
@@ -110,6 +147,7 @@ async function typeset(source,r,project=doc.project) {
       p.captions=old.captions;
       p.cells=old.cells;
       p.figures=old.figures;
+      p.comments=old.comments;
     }
     if (!p.image) {
       if (!old?.pixels || p.pixels!==old.pixels) throw Error('Missing page image. Apply the source again.');
@@ -123,7 +161,7 @@ async function typeset(source,r,project=doc.project) {
   }));
   return {data,images};
 }
-async function render(prepared) {
+async function render(prepared,reflow) {
   clearTimeout(typingTimer);
   const r=revision, source=doc.source;
   inFlight=true;
@@ -131,7 +169,10 @@ async function render(prepared) {
     const {data,images}=prepared??await typeset(source,r);
     if (r!==revision) return;
     clearFeedback();
-    draw(data.pages,images,!prepared);
+    const readingPosition=reflow && scrollLink.readingPosition();
+    if (readingPosition && readingPosition.name===reflow.root)
+      readingPosition.offset=reflow.map(readingPosition.offset);
+    draw(data.pages,images,!prepared,!reflow);
     pageLayout={data,images};
     rendered=r;
     pages.dataset.revision=r;
@@ -151,9 +192,15 @@ async function render(prepared) {
       $('status').title=data.warnings.join('\n');
       notice($('status').title);
     }
-    $('hint').textContent=filePositions.size || data.pages.some(p=>p.figures?.length) ?
+    $('hint').textContent=filePositions.size || data.pages.some(p=>p.figures?.length || p.comments?.length) ?
       pageHint() : 'Use LaTeX source to edit this page.';
+    // Only reselect text whose endpoints and intervening glyphs still
+    // map to the same source file after the paragraph has been rebroken.
+    const range=reflow?.range;
+    if (range && reflow.file===doc.name && !draft() && editableRange(range.a,range.b))
+      setRange(range.from,range.from===range.a?range.b:range.a);
     syncAfterRender();
+    scrollLink.restorePosition(readingPosition);
     scrollLink.reset();
   } catch(e) {
     if (r!==revision) return;
@@ -174,7 +221,7 @@ async function render(prepared) {
 function place(el,p,x,y,w,h) {
   el.style.cssText='left:'+100*x/p.width+'%;top:'+100*y/p.height+'%;width:'+100*w/p.width+'%;height:'+100*h/p.height+'%';
 }
-function draw(data,images,placeDefaultCaret) {
+function draw(data,images,placeDefaultCaret,revealCaret) {
   let updated=0;
   function register(offset,g,name) {
     if (!filePositions.has(name)) filePositions.set(name,new Map());
@@ -194,14 +241,17 @@ function draw(data,images,placeDefaultCaret) {
     page.className='page';
     images[i].draggable=false;
     page.append(images[i]);
-    for (const kind of ['equation','citation','caption','cell','figure']) {
+    for (const kind of ['equation','citation','caption','cell','figure','comment']) {
       for (const [offset,x,y,right,bottom,end,file,detail,row,column] of p[kind+'s']??[]) {
         const el=document.createElement('span');
         el.className=kind;
         el.dataset.source=offset;
         el.dataset.end=end;
         if (file) el.dataset.file=file;
-        if (kind==='cell') {
+        if (kind==='comment') {
+          Object.assign(el.dataset,{commandStart:detail,commandEnd:row});
+          el.title='Double-click to edit or delete comment';
+        } else if (kind==='cell') {
           Object.assign(el.dataset,{kind,table:detail,row,column});
           if (offset===end) el.classList.add('empty');
           el.title='Double-click to edit table cell';
@@ -246,7 +296,7 @@ function draw(data,images,placeDefaultCaret) {
     doc.cursor=anchor(stops[0].offset);
     if (rendered===-1 && document.activeElement===document.body) canvas.focus({preventScroll:true});
   }
-  paint(document.activeElement===canvas);
+  paint(revealCaret && document.activeElement===canvas);
 }
 
 // A final floating table can fill a page of its own before the references.
@@ -525,7 +575,7 @@ function pageClickPosition(e) {
   if (gap || !tail) return gap;
   const g=tail.g, mid=(g.y+g.bottom)/2;
   if (target.entries.some(([,other])=>other.right>g.right && other.y<=mid && other.bottom>=mid)) return;
-  for (const boxes of [g.p.equations,g.p.citations,g.p.captions,g.p.cells,g.p.figures]) {
+  for (const boxes of [g.p.equations,g.p.citations,g.p.captions,g.p.cells,g.p.figures,g.p.comments]) {
     if (boxes?.some(([,,y,right,bottom])=>right>g.right && y<=mid && bottom>=mid)) return;
   }
   return tail;
@@ -544,7 +594,7 @@ canvas.addEventListener('pointerdown',e=>{
   if (!point) {
     doc.cursor=null;
     paint();
-    if (e.target.matches('.equation,.citation,.caption,.cell,.figure')) $('hint').textContent=e.target.title;
+    if (e.target.matches('.equation,.citation,.caption,.cell,.figure,.comment')) $('hint').textContent=e.target.title;
     else if (e.target.closest('.page')) $('hint').textContent=doc.project?pageHint():'Click highlighted prose or edit in LaTeX source.';
     return;
   }
@@ -563,6 +613,13 @@ canvas.addEventListener('dblclick',e=>{
   // Plain-text hits sit above the cell and can capture both pointer clicks.
   // Keep single-click typing, but edit the whole cell on double-click.
   const targets=document.elementsFromPoint(e.clientX,e.clientY);
+  const comments=targets.filter(el=>el.matches('.comment'));
+  if (comments.length) {
+    e.preventDefault();
+    if (comments.some(el=>el.dataset.source!==comments[0].dataset.source || el.dataset.file!==comments[0].dataset.file))
+      return notice('Two comments overlap here. Double-click a separate part of the note.');
+    return requestComment(comments[0]);
+  }
   if (e.target.matches('.figure')) {
     e.preventDefault();
     if (targets.filter(el=>el.matches('.figure')).length!==1)
@@ -1037,13 +1094,18 @@ formulaInput.oninput=()=>{
   },150);
 };
 
-function bodyCaret() {
+function bodyCaret({afterSelection=false}={}) {
   if (draft() || revision!==rendered) return notice('Apply source edits and wait for a live page first.');
-  if (!doc.cursor || selection) return notice('Click in body text to place the insertion point.');
-  const at=doc.cursor.offset;
+  if (selection && afterSelection && !selection.safe)
+    return notice('This selection crosses unmapped text. Click in a body paragraph to add a comment.');
+  if (!doc.cursor || (selection && !afterSelection)) return notice('Click in body text to place the insertion point.');
+  // A backward selection has its caret at the first letter. A comment
+  // belongs after the selected text regardless of the drag direction.
+  const at=selection?.b??doc.cursor.offset;
   if (usesProjectEngine()) {
     // Project hits identify the enclosing text, even on a mixed LaTeX line.
-    if (!currentStop()?.g.body) return notice('Place the cursor in a body paragraph first.');
+    const stop=selection?byOffset.get(at):currentStop();
+    if (!stop?.g.body) return notice('Place the cursor in a body paragraph first.');
     return at;
   }
   const line=doc.source.slice(doc.source.lastIndexOf('\n',at-1)+1).split(/\r?\n/,1)[0];
@@ -1056,6 +1118,31 @@ $('insertFormula').onclick=()=>{
   const at=bodyCaret();
   if (at!=null) startFormula(at,at,'inline');
 };
+// Follow only the preamble inputs already present in this project. A package
+// list may live in a shared setup file. Add at most one line in the root.
+function ensurePackage(files,root,packageName) {
+  const source=files[root], code=citationCode(source);
+  const begins=[...code.matchAll(/\\begin\s*\{document\}/g)];
+  if (begins.length!==1) throw Error('Could not find a unique document preamble. Check the main LaTeX file.');
+  const at=begins[0].index;
+  const visited=new Set([root]), pending=[code.slice(0,at)];
+  for (const preamble of pending) {
+    for (const m of preamble.matchAll(/\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\]\s*)?\{([^{}]+)\}/g))
+      if (m[1].split(',').some(pkg=>pkg.trim()===packageName)) return 0;
+    for (const m of preamble.matchAll(/\\input\s*\{(?:\.\/)?([^{}]+)\}/g)) {
+      const name=m[1].endsWith('.tex')?m[1]:m[1]+'.tex';
+      if (!visited.has(name) && Object.hasOwn(files,name)) {
+        visited.add(name);
+        pending.push(citationCode(files[name]));
+      }
+    }
+  }
+  const nl=source.match(/\r\n?|\n/)?.[0]??'\n';
+  const line='\\usepackage{'+packageName+'}'+nl;
+  files[root]=source.slice(0,at)+line+source.slice(at);
+  return line.length;
+}
+
 // Anchor a LaTeX float at a file-local insertion point without changing
 // the spaces or line endings in the surrounding sentence.
 function floatInsertion(source,at,kind,content,caption,label) {
@@ -1361,7 +1448,7 @@ function sourceBoxes(a,b) {
   // Some regions have a verified range only for the entire object. Prefer
   // exact letters when a cell also provides character-level mapping.
   pageLayout.data.pages.forEach((p,i)=>{
-    for (const kind of ['equations','citations','captions','cells','figures']) {
+    for (const kind of ['equations','citations','captions','cells','figures','comments']) {
       for (const [start,x,y,right,bottom,end,file] of p[kind]??[]) {
         if ((file??doc.name)!==doc.name || start>=b || end<=a || start===end) continue;
         if (kind==='cells') {
@@ -1732,7 +1819,7 @@ document.addEventListener('keydown',e=>{
 });
 window.addEventListener('beforeunload',e=>{
   if (saved!==(doc.project?.files??doc.source) || draft() || formulaDialog.open ||
-      $('captionDialog').open || $('figureDialog').open || $('tableDialog').open ||
+      $('captionDialog').open || $('figureDialog').open || $('tableDialog').open || $('commentDialog').open ||
       $('libraryDialog').open && $('libraryDialog').dataset.dirty==='true') {e.preventDefault();e.returnValue='';}
 });
 // The Mac bridge is installed at document end. Wait for it before choosing

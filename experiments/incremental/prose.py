@@ -9,6 +9,7 @@ import pymupdf
 
 from captions import scan_captions
 from cells import Cell, ruled_cells, scan_cells
+from comments import comment_frames, scan_comments, tag_comment
 from equations import units
 from figures import resolve_graphic, scan_figures
 
@@ -154,6 +155,7 @@ class MarkedRange(NamedTuple):
     end: int
     detail: str | None = None
     cell: tuple[int,int,int] | None = None
+    command: tuple[int,int] | None = None
 
 
 def marker(number, positioned=False):
@@ -172,6 +174,8 @@ def tag(source, name, main, records, styles=frozenset(), files=()):
     # move to a different page, and includes a generated prefix like Figure 2.
     # Only the body inside the braces belongs in the editor.
     ranges.extend((field.command,field.end+1,'caption',field) for field in scan_captions(source,main,styles))
+    ranges.extend((field.command,field.end+1,'comment',field)
+                  for field in scan_comments(source,main,PROSE | styles))
     for field in scan_figures(source,main,styles):
         asset = resolve_graphic(source[field.start:field.end],files)
         if asset:
@@ -204,6 +208,11 @@ def tag(source, name, main, records, styles=frozenset(), files=()):
                 cell_id = None
             else:
                 pieces.append(before)
+        elif scope=='comment':
+            start = offset+units(source[a:field.start])
+            stop = offset+units(run)
+            records[i] = MarkedRange('comments',name,start,stop-1,command=(offset,stop))
+            pieces.extend([before,tag_comment(source,field,marker(2*i),marker(2*i+1))])
         elif scope=='figure':
             field,asset = field
             start = offset+units(source[a:field.start])
@@ -296,7 +305,7 @@ def figure_boxes(pairs, clean, tagged, page):
             yield key,tuple(region)
 
 
-def marked_boxes(record, glyphs, frame=None):
+def marked_boxes(record, glyphs, frame=None, bounds=None):
     """One target per cell, separate lines for objects that can wrap in prose."""
     boxes = []
     for page,_,(x,y,right,bottom) in glyphs:
@@ -308,7 +317,17 @@ def marked_boxes(record, glyphs, frame=None):
             boxes[-1] = (left,min(y,top),max(right,r),max(bottom,b))
         else:
             boxes.append((x,y,right,bottom))
-    if record.cell and boxes:
+    if record.command:
+        # Only a verified note frame is editable. Long unbreakable words
+        # can extend beyond the narrow margin, so include their ink too.
+        if not frame or not boxes or not any(pymupdf.Rect(frame).intersects(b) for b in boxes):
+            return
+        left,top,right,bottom = zip(frame,*boxes)
+        region = pymupdf.Rect(min(left),min(top),max(right),max(bottom))
+        if bounds:
+            region &= bounds
+        boxes = [] if region.is_empty else [tuple(region)]
+    elif record.cell and boxes:
         # Include spaces between wrapped lines, fractions and superscripts.
         if frame:
             boxes = [frame]
@@ -321,6 +340,8 @@ def marked_boxes(record, glyphs, frame=None):
             region.append(record.detail)
         if record.cell:
             region.extend(record.cell)
+        if record.command:
+            region.extend(record.command)
         yield region
 
 
@@ -448,7 +469,14 @@ def map_prose(records,output,tagged_output,pages):
                         record = records[endpoint[1]//2]
                         layer = figures if record.kind=='figures' else cells if record.cell else objects
                         layer.append(endpoint)
-                    marked_spans(marked_pairs(objects,seen,blocked),records,blanks,spans)
+                    pairs = list(marked_pairs(objects,seen,blocked))
+                    comments = [pair for pair in pairs if records[pair[0]].command]
+                    if comments:
+                        for key,frame,empty in comment_frames(comments,clean_log,tag_log):
+                            frames[key] = frame
+                            if empty:
+                                runs[key].append((i,'',frame))
+                    marked_spans(pairs,records,blanks,spans)
                     if cells:
                         pairs = list(marked_pairs(cells,seen,blocked))
                         marked_spans(pairs,records,blanks,spans)
@@ -482,7 +510,9 @@ def map_prose(records,output,tagged_output,pages):
             continue
         if color in ids:
             record = records[color]
-            pages[glyphs[0][0]][record.kind].extend(marked_boxes(record,glyphs,frames.get(color)))
+            page = pages[glyphs[0][0]]
+            bounds = (0,0,page['width'],page['height']) if record.command else None
+            page[record.kind].extend(marked_boxes(record,glyphs,frames.get(color),bounds))
         else:
             for i,hit in verified_hits(records[color],glyphs):
                 pages[i]['hits'].append(hit)

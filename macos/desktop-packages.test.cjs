@@ -5,18 +5,23 @@ const {runInNewContext} = require('node:vm');
 const {join} = require('node:path');
 
 const failure = {hidden:false, textContent:''}, body = {dataset:{state:'error'}};
+const messages = [], changes = [];
+const spacing = {
+  value:'original', options:['original','1','1.5','2'].map(value=>({value})),
+  dispatchEvent(event) {changes.push([event.type,this.value]); state.window.pageTeXDesktop.update();}
+};
 const source = String.raw`\documentclass{article}
 \usepackage[utf8]{inputenc, graphicx} % \usepackage{ignored}
 \usepackage{\indirect,../unsafe,-option}
 \bibliographystyle{local}`;
 const files = {'paper.tex':source, 'part.tex':'\\RequirePackage{amsmath}', 'local.bst':''};
 const state = {
-  window:{webkit:{messageHandlers:{pageTeX:{postMessage(){}}}}},
+  Event, window:{webkit:{messageHandlers:{pageTeX:{postMessage(data){messages.push(data);}}}}},
   document:{body, querySelectorAll:()=>[], querySelector:()=>null, addEventListener(){},
     createElement:()=>({setAttribute(){}})},
-  MutationObserver:class {}, $:id=>id==='notice'?failure:{after(){}},
+  MutationObserver:class {}, $:id=>id==='notice'?failure:id==='spacing'?spacing:{after(){}},
   revision:1, saved:files, doc:{name:'paper.tex',source,project:{files}},
-  input:{value:source}, draft:()=>state.input.value!==source
+  input:{value:source}, draft:()=>state.input.value!==state.doc.source
 };
 runInNewContext(readFileSync(join(__dirname,'desktop.js'),'utf8'),state);
 const packages=()=>Array.from(state.window.pageTeXDesktop.packageNames());
@@ -29,6 +34,34 @@ failure.textContent=['XeTeX', missing('via-macro.sty'), missing('article.cls'),
   missing('part.tex'), missing('x'.repeat(81)+'.sty')].join('\r\n');
 assert.deepEqual(packages(),['via-macro.sty','article.cls','style-2.bst',...direct.slice(1)]);
 body.dataset.state='ready';
+assert.deepEqual(packages(),direct);
+const desktop=state.window.pageTeXDesktop;
+assert.equal(messages.at(-1).spacing,'original');
+desktop.command('spacing:1.5');
+assert.equal(messages.at(-1).spacing,'1.5');
+// A menu selection alone cannot add a dependency. The source edit does.
+assert.deepEqual(packages(),direct);
+state.input.value=state.doc.source=source+'\n\\usepackage{setspace}\n\\onehalfspacing\n';
+state.doc.project.files={...files,'paper.tex':state.doc.source};
+desktop.update();
+assert.equal(messages.at(-1).edited,true);
+const withSpacing=['article.cls','inputenc.sty','graphicx.sty','setspace.sty','amsmath.sty'];
+assert.deepEqual(packages(),withSpacing);
+desktop.command('spacing:1.5');
+desktop.command('spacing:3');
+spacing.disabled=true;
+desktop.update();
+assert(messages.at(-1).disabled.includes('spacing'));
+desktop.command('spacing:2');
+assert.deepEqual(changes,[['change','1.5']]);
+spacing.disabled=false;
+desktop.command('spacing:original');
+assert.equal(messages.at(-1).spacing,'original');
+assert.deepEqual(packages(),withSpacing);
+state.input.value=state.doc.source=source;
+state.doc.project.files=files;
+desktop.update();
+assert.equal(messages.at(-1).edited,false);
 assert.deepEqual(packages(),direct);
 body.dataset.state='error';
 state.input.value='\\documentclass{book}';

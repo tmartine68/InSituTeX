@@ -124,6 +124,19 @@ First page.
               'The two-file edit did not use checkpoints and the included file mapping')
         pdf(edited, 'Green')
         print('Passed packaged two-file checkpoint edit, source mapping and PDF export.')
+
+        main = main.replace(r'\begin{document}', '\\usepackage{todonotes}\n\\begin{document}')
+        note = r'\todo[inline,color=yellow!30]{Review units.}'
+        text = part.replace('Blue', note+'Blue')
+        project['files'] = {'main.tex':main,'part.tex':text}
+        payload = dict(source=text,project=project,revision=5)
+        notes = [b for page in render(payload)['pages'] for b in page['comments']]
+        start = text.index(note)
+        check(len(notes)==1 and notes[0][6:]==['part.tex',start,start+len(note)] and
+              text[notes[0][0]:notes[0][5]]=='Review units.',
+              'Missing the comment or its exact source range in part.tex')
+        pdf(payload, 'Review units.')
+        print('Passed packaged comment mapping and PDF export.')
     finally:
         if proc.poll() is None:
             proc.terminate()

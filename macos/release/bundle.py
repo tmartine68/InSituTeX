@@ -10,8 +10,8 @@ import signing
 
 ROOT = Path(__file__).resolve().parents[2]
 EDITOR = """live.py bridge.py checkpoint.py project.py prose.py bibliography.py captions.py
-cells.py equations.py figures.py live.html library.css bib-fields.js library.js citations.js
-captions.js figures.js tables.js heading-styles.js scroll-sync.js live.js""".split()
+cells.py comments.py equations.py figures.py live.html library.css bib-fields.js library.js citations.js
+captions.js comments.js figures.js tables.js heading-styles.js scroll-sync.js spacing.js live.js""".split()
 BINARIES = ['tagged-txp/build/browser', 'tagged-txp/build/texpresso-xetex',
             'project-txp/build/texpresso-xetex']
 LIBS = {

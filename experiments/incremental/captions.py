@@ -17,8 +17,8 @@ TOKEN = re.compile(
     r'|\\[A-Za-z@]+\*?|\\.|%[^\r\n]*|[{}\[\]]',re.S)
 
 
-def _caption_body(source,pos):
-    """Read an optional short argument and the required balanced long one."""
+def command_body(source,pos,reject):
+    """Read one optional argument and the required balanced braced body."""
     pos = GAP.match(source,pos).end()
     for opening,closing in (('[',']'),('{','}')):
         if not source.startswith(opening,pos):
@@ -26,7 +26,7 @@ def _caption_body(source,pos):
         depth = 0
         for token in TOKEN.finditer(source,pos+1):
             t = token[0]
-            if t in (r'\caption',r'\caption*') or token[1] in FLOATS:
+            if t in reject or token[1] in FLOATS:
                 return None
             if t==closing and not depth:
                 if opening=='{':
@@ -119,7 +119,7 @@ def scan_captions(source,main,styles=frozenset()):
         elif (active and t in (r'\caption',r'\caption*')
               and sum(e in FLOATS for e in env)==1
               and all(e in FLOATS or e in WRAPPERS or e in styles for e in env)):
-            body = _caption_body(source,pos)
+            body = command_body(source,pos,(r'\caption',r'\caption*'))
             if body:
                 kind = next(e for e in env if e in FLOATS).rstrip('*')
                 pending.append(Caption(token.start(),*body,kind))

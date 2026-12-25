@@ -10,6 +10,7 @@ final class Editor: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
                           backing: .buffered, defer: false)
     private(set) var web: WKWebView!
     private(set) var disabled = Set<String>()
+    private(set) var lineSpacing = "original"
     private(set) var dialog = false
     private(set) var ready = false
     private(set) var field = false
@@ -322,6 +323,7 @@ final class Editor: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
             window.isDocumentEdited = edited
             dialog = request["dialog"] as? Bool ?? false
             field = request["field"] as? Bool ?? false
+            lineSpacing = request["spacing"] as? String ?? "original"
             disabled = Set(request["disabled"] as? [String] ?? [])
             return replyHandler(true, nil)
         }
