@@ -203,7 +203,7 @@ function citationEdit(field) {
     const style=$('bibStyleLabel').hidden?'':'\\bibliographystyle{'+$('bibStyle').value+'}'+nl;
     files[root]=files[root].slice(0,pos)+nl+style+'\\bibliography{'+library.name.slice(0,-4)+'}'+nl+
                 files[root].slice(pos);
-    project={root,files};
+    project={...project,root,files};
   }
   return {project,source:library?project.files[doc.name]:next,after:at+inserted.length};
 }

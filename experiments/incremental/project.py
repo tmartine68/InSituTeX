@@ -1,4 +1,4 @@
-"""Trusted local flat projects, compiled in a disposable XeLaTeX directory."""
+"""Trusted local projects, compiled in a disposable XeLaTeX directory."""
 import base64
 import gzip
 from concurrent.futures import ThreadPoolExecutor
@@ -11,42 +11,48 @@ import re
 import subprocess
 import tempfile
 import time
+from unicodedata import normalize
 from zipfile import ZipFile
 
 import pymupdf
 
-from bibliography import auxiliary, prepare, tex_pass
+from bibliography import auxiliary, job_name, prepare, tex_pass
 from bridge import MAIN, check_page_count
 from equations import regions
 from checkpoint import Restart, supports
+from project_inputs import dependencies
+from project_paths import TEXT_SUFFIXES, ensure_render_paths, validate_paths
 from prose import compile_tags, map_prose
 
 
 def unpack(project, source):
-    """Only accept explicit flat filenames, never paths on the host."""
+    """Validate the entire input tree before creating any paths on disk."""
     if not isinstance(project, dict) or not isinstance(project.get('files'),dict):
         raise ValueError('Expected project files.')
-    root, active = project['root'], project['active']
+    root, active = project.get('root'), project.get('active')
     if (not isinstance(root,str) or not root.endswith('.tex') or root not in project['files']
             or not isinstance(active,str) or not active.endswith(('.tex','.bib')) or active not in project['files']):
         raise ValueError('Invalid main or active file.')
+    ensure_render_paths(project['files'])
+    # A tracked PDF may be an input. Never overwrite it with TeX's product,
+    # even if the paths differ in case or Unicode normalization on the Mac.
+    validate_paths([*project['files'], job_name(root)+'.pdf'])
     files = {}
-    seen = set()
     for name,value in project['files'].items():
-        if (not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_. -]{0,150}\.(?:tex|bib|bst|pdf|png|jpg|jpeg)',name)
-                or name.casefold() in seen or not isinstance(value,str)):
-            raise ValueError('Use distinct, simple filenames in a single project folder.')
-        seen.add(name.casefold())
-        if name.endswith(('.tex','.bib','.bst')):
-            files[name] = (source if name==active else value).encode()
+        if not isinstance(value,str):
+            raise ValueError(f'Expected encoded data for {name!r}.')
+        if name.endswith(TEXT_SUFFIXES):
+            text = source if name==active else value
+            if not isinstance(text,str) or '\0' in text:
+                raise ValueError(f'Expected UTF-8 text for {name!r}.')
+            files[name] = text.encode()
         else:
             files[name] = base64.b64decode(value,validate=True)
-    if root[:-4]+'.pdf' in files:
-        raise ValueError('A figure has the same name as the output PDF.')
     return root,files
 
 
 def archive(files):
+    validate_paths(files)
     out = BytesIO()
     with ZipFile(out,'w') as z:
         for name,data in files.items():
@@ -59,14 +65,23 @@ def sync_boxes(path, names, frames):
     # packages, auxiliary inputs and any file outside the temporary project.
     tags = {}
     page = None
+    base = path.parent.resolve()
+    paths = {normalize('NFC',name):name for name in names}
     opener = gzip.open if path.suffix=='.gz' else open
     with opener(path, 'rt', errors='replace') as stream:
         for line in stream:
             if line.startswith('Input:'):
                 _,tag,filename = line.rstrip().split(':',2)
-                file = path.parent/filename
-                if file.name in names and file.parent.resolve()==path.parent.resolve():
-                    tags[int(tag)] = file.name
+                # Accept ./chapters/a.tex and absolute names in the staging
+                # directory. A matching basename anywhere else is insufficient.
+                file = Path(filename)
+                if file.is_absolute():
+                    if not file.is_relative_to(base):
+                        continue
+                    file = file.relative_to(base)
+                name = paths.get(normalize('NFC',file.as_posix()))
+                if name is not None:
+                    tags[int(tag)] = name
             elif line.startswith('{'):
                 page = int(line[1:])-1
             elif line.startswith('}'):
@@ -84,9 +99,46 @@ def sync_boxes(path, names, frames):
     return tags
 
 
+def search_line(chars):
+    """Read-only printed text and a pair of x edges per Unicode code point."""
+    text,edges = [],[]
+    top,bottom = float('inf'),float('-inf')
+    for c,x0,y0,x1,y1 in chars:
+        top,bottom = min(top,y0),max(bottom,y1)
+        left,right = round(x0,1),round(x1,1)
+        # MuPDF may split a ligature into an ink box followed by zero-width
+        # components. A match on any component highlights the whole glyph.
+        if left==right and edges and left in edges[-2:]:
+            left,right = edges[-2:]
+        text.append(c)
+        edges.extend([left,right]*len(c))
+    if text and top<bottom:
+        return [''.join(text),round(top,1),round(bottom,1),edges]
+
+
+def page_text(page,search):
+    """Share the clean PDF extraction with equation geometry, never with editing."""
+    geometry = []
+    flags = pymupdf.TEXTFLAGS_RAWDICT & ~pymupdf.TEXT_PRESERVE_IMAGES
+    for block in page.get_text('rawdict',flags=flags)['blocks']:
+        for line in block.get('lines',[]):
+            chars = []
+            for span in line['spans']:
+                for char in span['chars']:
+                    x0,y0,x1,y1 = char['bbox']
+                    geometry.append((*char['origin'],y0,y1,x1))
+                    if span.get('alpha',255):
+                        chars.append((char['c'],x0,y0,x1,y1))
+            if line['dir']==(1,0):
+                row = search_line(chars)
+                if row:
+                    search.append(row)
+    return geometry
+
+
 def collect(folder,diagnostic,root,files,previous,records,sync):
-    output = folder/(root[:-4]+'.pdf')
-    targets = ('hits','equations','citations','captions','cells','figures','comments')
+    output = folder/(job_name(root)+'.pdf')
+    targets = ('hits','equations','citations','captions','cells','figures','comments','search')
     pages,frames = [],[]
     with pymupdf.open(output) as document:
         check_page_count(len(document))
@@ -103,9 +155,7 @@ def collect(folder,diagnostic,root,files,previous,records,sync):
             if not isinstance(old,dict) or old.get('pixels')!=item['pixels']:
                 item['image'] = 'data:image/png;base64,'+base64.b64encode(pix.tobytes('png')).decode()
             pages.append(item)
-            frames.append(dict(boxes=[],geometry=[(*c['origin'],c['bbox'][1],c['bbox'][3],c['bbox'][2])
-                for block in page.get_text('rawdict',flags=pymupdf.TEXTFLAGS_RAWDICT & ~pymupdf.TEXT_PRESERVE_IMAGES)['blocks']
-                for line in block.get('lines',[]) for span in line['spans'] for c in span['chars']]))
+            frames.append(dict(boxes=[],geometry=page_text(page,item['search'])))
     tags = sync_boxes(sync, files, frames)
     for name,raw in files.items():
         if not name.endswith('.tex') or name not in tags.values():
@@ -148,6 +198,7 @@ def stock(root,files,previous,pdf,session=None):
         diagnostic = Path(tmp)/'tagged'
         folder.mkdir()
         for name,data in files.items():
+            (folder/name).parent.mkdir(parents=True,exist_ok=True)
             (folder/name).write_bytes(data)
         warnings = prepare(folder,root,files)
         if not pdf:
@@ -162,14 +213,14 @@ def stock(root,files,previous,pdf,session=None):
                 except RECOVERABLE:
                     session.close()
         log = tex_pass(folder,root,pdf=True)
-        output = folder/(root[:-4]+'.pdf')
+        output = folder/(job_name(root)+'.pdf')
         if pdf:
             return output.read_bytes()
         try:
             records = tags_job.result()
         except (subprocess.TimeoutExpired, OSError, ValueError, RuntimeError):
             records = None
-        sync = folder/(root[:-4]+'.synctex.gz')
+        sync = folder/(job_name(root)+'.synctex.gz')
         pages = collect(folder,diagnostic,root,files,previous,records,sync)
         # Admit checkpoints only after comparing every pixel, prose hit
         # and equation region against stock XeLaTeX on the same inputs.
@@ -193,13 +244,22 @@ def stock(root,files,previous,pdf,session=None):
 
 def resumed(compiled,root,files,previous):
     folder,diagnostic,records,stats = compiled
-    sync = folder/(root[:-4]+'.synctex')
+    sync = folder/(job_name(root)+'.synctex')
     return collect(folder,diagnostic,root,files,previous,records,sync),stats
 
 
 def render_project(project, source, pdf=False, session=None):
     start = time.monotonic()
     root,files = unpack(project,source)
+    # Manual edits may introduce references which were never seen at import.
+    # Check literal paths before any stock or checkpoint I/O. This is separate
+    # from archive() so that a broken source can still be saved for recovery.
+    names = set(files)
+    graphics = set()
+    dependencies(files[root].decode(),names,graphics)
+    for name,raw in files.items():
+        if name!=root and name.endswith(('.tex','.sty','.cls')):
+            dependencies(raw.decode(),names,graphics.copy())
     previous = project.get('previous',[])
     if not isinstance(previous,list):
         previous = []

@@ -1,6 +1,7 @@
 import unittest
 
-from prose import MarkedRange, TextRun, align_page, body_files, literals, tag, verified_hits
+from prose import (MarkedRange, TextRun, align_page, body_files, citation_space, literals,
+                   same_glyph, tag, tagged_files, verified_hits)
 
 
 class ProjectProse(unittest.TestCase):
@@ -75,4 +76,37 @@ After numbered.
         glyphs = [(0,c,(0,0,2,5)) for c in 'of-']
         glyphs += [(0,c,(0,10,2,15)) for c in 'ﬁce']
         hits = verified_hits(TextRun('child.tex',12,'office',True),glyphs)
-        self.assertEqual([h[0] for _,h in hits],[12,13,16,17])
+        self.assertEqual([(h[0],h[7:]) for _,h in hits],
+                         [(12,[]),(13,[]),(14,[16]),(16,[]),(17,[])])
+        self.assertFalse(verified_hits(TextRun('child.tex',12,'offlce',True),glyphs))
+
+    def test_ligature_roundoff_is_only_for_zero_width_components(self):
+        def component(x,gid=-1,width=0):
+            return ((0,0,0),ord('i'),gid,x,1,(x,1,x+width,10),'font',(1,0),0)
+        self.assertTrue(same_glyph(component(50.001),component(50)))
+        self.assertFalse(same_glyph(component(50.01),component(50)))
+        self.assertFalse(same_glyph(component(50.001,4),component(50,4)))
+        self.assertFalse(same_glyph(component(50.001,width=1),component(50)))
+
+    def test_citation_markers_preserve_original_boundaries(self):
+        root = rb'\documentclass{article}\input{pre}\begin{document}\input{part}\end{document}'
+        source = '% 😀\r\nWord \r\n  \\cite{a}.,  Next.\\cite{b}:End'
+        files = {'main.tex':root,'pre.tex':rb'\usepackage{natbib,natmove}','part.tex':source.encode()}
+        tagged,records = tagged_files('main.tex',files)
+        probe = tagged['part.tex'].decode()
+        self.assertIn(' \r\n  \\cite{a}.,\\special',probe)
+        self.assertIn(r'\cite{b}:\special',probe)
+        for r in records.values():
+            start = r.start-1
+            if isinstance(r,TextRun):
+                self.assertEqual(source[start:start+len(r.text)],r.text)
+            else:
+                self.assertIn(source[start:r.end-1],(r'\cite{a}',r'\cite{b}'))
+        self.assertEqual([r.text for r in records.values() if isinstance(r,TextRun)],
+                         ['Word','Next.','End'])
+        self.assertEqual(files['part.tex'],source.encode())
+        files['pre.tex'] = rb'% \usepackage{natmove}'
+        _,regular = tagged_files('main.tex',files)
+        self.assertIn('.,  Next.',[r.text for r in regular.values() if isinstance(r,TextRun)])
+        for gap in ('% comment\r\n','\n\n','\r\n\r\n',r'\~'):
+            self.assertEqual(citation_space(gap),len(gap))

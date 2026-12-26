@@ -122,6 +122,47 @@ class EngineTest(unittest.TestCase):
             expected = {a+i for i,c in enumerate(name) if c!=' '} if editable else set()
             self.assertEqual(offsets.intersection(range(a-1,a+len(name)+1)),expected)
 
+    def test_literal_punctuation_and_math_boundaries(self):
+        source = r"""\documentclass{article}
+\title{Test (ABC: not sure)}
+\author{Jane (PI): A+B}
+\date{}
+\begin{document}
+\maketitle
+\section[Short (ABC)]{Results (ABC: not sure)}\label{sec:test} % hidden
+The measured signal remains stable.
+One () ; : / @ + * = - .
+\texttt{Lab (ABC) a+b@x-y.edu}
+Body \(x(y)\) and $x$ end.
+\end{document}
+"""
+        with session(source,geometry=True) as engine:
+            page = engine.initial
+            raw = source.encode()
+            hits = page.check({MAIN:raw})
+            expected = set()
+            for literal in [b'Test (ABC: not sure)',b'Jane (PI): A+B',b'Results (ABC: not sure)',
+                            b'The measured signal remains stable.',b'One () ; : / @ + * = - .',
+                            b'Lab (ABC) a+b@x-y.edu',b'Body',b'and',b'end.']:
+                expected.update(raw.index(literal)+i for i,c in enumerate(literal) if c!=32)
+            # Exclude the short heading, label, comment and both inline formulas.
+            self.assertEqual({g.byte for g in hits},expected)
+            at = source.index('signal')
+            glyph = next(g for g in hits if g.byte==at)
+            for special in b'\\{}#$%&_^~':
+                with self.assertRaises(ValueError):
+                    glyph.splice(MAIN,raw,bytes([special]))
+            edited = glyph.splice(MAIN,raw,b'(ABC: not sure)s')
+            for text in ['(','ABC: not sure)']:
+                engine.change(at,0,text)
+                source = source[:at]+text+source[at:]
+                page = engine.wait(0,lambda p:p.digest!=page.digest)
+                at += len(text)
+                offsets = {g.byte for g in page.check({MAIN:source.encode()})}
+                self.assertTrue({at-1,at} <= offsets)
+            self.assertEqual(source.encode(),edited)
+            self.assertTrue(same(page,fresh(source)))
+
     def test_multiline_authors(self):
         fixture = (ROOT/'experiments/incremental/authors.tex').read_text()
         for indent in ['  ', '\u00a0 ']:

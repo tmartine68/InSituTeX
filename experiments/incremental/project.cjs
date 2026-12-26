@@ -23,7 +23,7 @@ async function exercise(browser,dir) {
   const file=name=>path.join(dir,name);
   for (const [name,data] of Object.entries(files)) fs.writeFileSync(file(name),data);
   fs.writeFileSync(file('unrelated.tex'),'Do not include this file.');
-  await page.goto('http://127.0.0.1:8768/');
+  await page.goto('http://127.0.0.1:'+(process.env.INSITUTEX_PORT||8768)+'/');
   await page.waitForSelector('.hit');
   await page.setInputFiles('#openFile',file('main.tex'));
   await page.waitForSelector('#folderDialog');

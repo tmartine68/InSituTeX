@@ -2,12 +2,24 @@ import AppKit
 import CryptoKit
 
 let editorName = "In Situ TeX"
-#if INSITUTEX_SMOKE
-let editorPort = 18768
-private let job = "local.pagetex.smoke.live"
+#if INSITUTEX_OVERLEAF && INSITUTEX_SMOKE
+let editorPort = 18772
+private let job = "local.pagetex.overleaf-tests.live"
 #elseif INSITUTEX_BUNDLED
 let editorPort = 8769
 private let job = "io.github.tmartine68.InSituTeX.live"
+#elseif INSITUTEX_OVERLEAF
+let editorPort = 18771
+private let job = "local.pagetex.overleaf.live"
+#elseif INSITUTEX_SMOKE
+let editorPort = 18768
+private let job = "local.pagetex.smoke.live"
+#elseif INSITUTEX_OVERLEAF_DEMO
+let editorPort = 18769
+private let job = "local.pagetex.overleaf-demo.live"
+#elseif INSITUTEX_OVERLEAF_PILOT
+let editorPort = 18770
+private let job = "local.pagetex.overleaf-pilot.live"
 #else
 let editorPort = 8768
 private let job = "local.pagetex.live"
@@ -126,7 +138,11 @@ private func submit(_ tools: ResolvedTools, session: URLSession) async throws {
     let location = ["INSITUTEX_CACHE=" + cache.path, "INSITUTEX_ENGINES=" + ToolPaths.engines(in: tools.root)]
     let flags = ["-EsB"]
     #else
-    let log = tools.root + "/.local/" + (editorPort == 8768 ? "pagetex-live" : "insitutex-smoke")
+    let log = tools.root + "/.local/" + (editorPort == 8768 ? "pagetex-live" :
+                                         editorPort == 18771 ? "insitutex-overleaf" :
+                                         editorPort == 18772 ? "insitutex-overleaf-tests" :
+                                         editorPort == 18770 ? "insitutex-pilot" :
+                                         editorPort == 18769 ? "insitutex-demo" : "insitutex-smoke")
     let location: [String] = []
     let flags = ["-E"]
     #endif
@@ -201,6 +217,12 @@ func ensureServer(_ selected: ResolvedTools? = nil, previous: ResolvedTools? = n
 @main
 private struct InSituTeX {
     @MainActor static func main() {
+        // An invalid managed launch must never fall through to opening a
+        // different, previously trusted manuscript.
+        if CommandLine.arguments.contains("--managed-project"), LocalProject.selected() == nil {
+            FileHandle.standardError.write(Data("Invalid or unsupported local project ID.\n".utf8))
+            exit(2)
+        }
         #if INSITUTEX_SMOKE
         if CommandLine.arguments.contains("--test-package-install") {
             do { try testPackageInstall(); exit(0) }

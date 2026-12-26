@@ -65,6 +65,11 @@ def format_cache(base, worker=None):
     return str(base)
 
 
+# One byte per direct source character. Escaped symbols, command syntax and
+# quotes that can become ligatures are outside this native mapping path.
+LITERAL = rb'[A-Za-z0-9 .,!?:;()/@+*=-]'
+
+
 @dataclass(frozen=True)
 class Glyph:
     file: str
@@ -78,7 +83,7 @@ class Glyph:
     def splice(self, file, source, replacement):
         if file != self.file or sha256(source).hexdigest() != self.revision:
             raise ValueError('stale or wrong source')
-        if not re.fullmatch(rb'[A-Za-z0-9 .,!?]*', replacement):
+        if not re.fullmatch(LITERAL+rb'*', replacement):
             raise ValueError('unsupported visual replacement')
         return source[:self.byte] + replacement + source[self.byte+1:]
 
@@ -86,14 +91,14 @@ class Glyph:
 # Keep the original scanner columns. Mask command names, braces, optional
 # short headings, trailing labels and comments outside visual edits.
 HEADING = re.compile(
-    rb' *\\(?:title|author|(?:part|chapter|(?:sub){0,2}section)\*?(?: *\[[A-Za-z0-9 .,!?]+\])?)'
-    rb' *\{([A-Za-z0-9 .,!?]+)\} *(?:\\label *\{[A-Za-z0-9:._-]+\} *)?(?:%.*)?'
+    rb' *\\(?:title|author|(?:part|chapter|(?:sub){0,2}section)\*?(?: *\['+LITERAL+rb'+\])?)'
+    rb' *\{('+LITERAL+rb'+)\} *(?:\\label *\{[A-Za-z0-9:._-]+\} *)?(?:%.*)?'
 )
 
 
 # Match complete lines of plain prose with one or more literal typewriter
 # arguments. Keep each argument at its original scanner column.
-TYPEWRITER = re.compile(rb'\\texttt *\{([A-Za-z0-9 .,!?:;/@+-]*)\}')
+TYPEWRITER = re.compile(rb'\\texttt *\{('+LITERAL+rb'*)\}')
 
 
 def typewriter_row(line):
@@ -106,7 +111,7 @@ def typewriter_row(line):
     wrapper = re.fullmatch(rb'\\author *\{(.*)\}', body)
     content = wrapper[1] if wrapper else body
     rest = TYPEWRITER.sub(b'', content)
-    if rest == content or not re.fullmatch(rb'[A-Za-z0-9 .,!?:;()-]*(?:\\\\)*', rest):
+    if rest == content or not re.fullmatch(LITERAL+rb'*(?:\\\\)*', rest):
         return None
     mask = bytearray(b' ' * len(code))
     for arg in TYPEWRITER.finditer(code):
@@ -136,7 +141,7 @@ def author_rows(lines):
             continue
         if re.fullmatch(rb'(?:\\\\)*', body) or body == rb'\and' or typewriter_row(code):
             continue
-        match = re.fullmatch(rb'([A-Za-z0-9 .,!?]+)(?:\\\\)*', body)
+        match = re.fullmatch(rb'('+LITERAL+rb'+)(?:\\\\)*', body)
         if not match:
             pending = None
             continue
@@ -157,7 +162,7 @@ def prose_row(line):
     masked = INLINE_MATH.sub(lambda m: b' '*len(m[0]),line)
     masked = re.sub(rb'\(\\ref\{[A-Za-z0-9:._-]+\}\)|\\(?:eq)?ref\{[A-Za-z0-9:._-]+\}',
                     lambda m: b' '*len(m[0]),masked)
-    return masked if re.fullmatch(rb'[a-zA-Z0-9 .,!?]+',masked) else None
+    return masked if re.fullmatch(LITERAL+rb'+',masked) else None
 
 
 def source_lookup(sources):

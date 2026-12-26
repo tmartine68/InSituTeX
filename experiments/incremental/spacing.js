@@ -1,5 +1,13 @@
 'use strict';
 
+// Candidate project files only. Callers look them up by exact path in the
+// current project and never inspect the system packages installed by TeX.
+function localPackageFiles(command,list) {
+  const ext=command==='documentclass' || command==='LoadClass'?'.cls':'.sty';
+  return list.split(',').map(n=>n.trim().replace(/^\.\//,''))
+    .filter(n=>n && !n.includes('\\')).map(n=>n.endsWith(ext)?n:n+ext);
+}
+
 // Read and change literal document-wide setspace directives only. The
 // dropdown has no persistent state of its own. Positions are UTF-16 offsets
 // in the unmodified main file, including any original CRLFs.
@@ -56,11 +64,14 @@ const documentSpacing=(()=>{
       if (name==='fi' && conditional) conditional--;
       if (name==='input' && !conditional) {
         const input=/^\\input\s*\{(?:\.\/)?([^{}\\%]+)\}/.exec(source.slice(start));
-        if (input) inputs.push(input[1].endsWith('.tex')?input[1]:input[1]+'.tex');
+        if (input) inputs.push(/\.(tex|sty|cls)$/.test(input[1])?input[1]:input[1]+'.tex');
       }
-      if (name==='usepackage' || name==='RequirePackage') {
-        const pkg=/^\\(?:usepackage|RequirePackage)\s*(?:\[([^\]%]*)\]\s*)?\{([^{}%]+)\}/.exec(source.slice(start));
-        if (!pkg || !pkg[2].split(',').some(n=>n.trim()==='setspace')) continue;
+      if (['usepackage','RequirePackage','LoadClass','documentclass'].includes(name)) {
+        const pkg=/^\\[a-zA-Z]+\s*(?:\[([^\]%]*)\]\s*)?\{([^{}%]+)\}/.exec(source.slice(start));
+        if (!pkg) continue;
+        if (!conditional) inputs.push(...localPackageFiles(name,pkg[2]));
+        if (name==='documentclass' || name==='LoadClass' ||
+            !pkg[2].split(',').some(n=>n.trim()==='setspace')) continue;
         if (conditional) return;
         loaded=true;
         if (!pkg[1] || fragment) continue;

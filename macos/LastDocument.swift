@@ -1,12 +1,48 @@
 import Foundation
 import CryptoKit
+import Darwin
 
-// Keep only the locations and fingerprints of trusted inputs. The editor
-// never receives paths and cannot request an arbitrary path on the Mac.
+// Only native code sees the location on the Mac. Each project path stays
+// relative to the selected folder, including after a relaunch.
 struct LastDocument: Codable {
     struct Input: Codable {
         let url: URL
         let digest: Data
+        // nil for an individually picked file or an older flat bookmark.
+        // Otherwise url is the selected project directory.
+        let relativePath: String?
+        var name: String { relativePath ?? url.lastPathComponent }
+
+        // Walk each component relative to an open directory descriptor.
+        // A swapped-in symlink must not turn a saved key into a host path.
+        func openRegular() throws -> FileHandle {
+            let flags = O_RDONLY | O_NOFOLLOW | O_CLOEXEC
+            let failure = CocoaError(.fileReadUnsupportedScheme)
+            let fd: Int32
+            if let relativePath {
+                guard LastDocument.validKey(relativePath) else { throw failure }
+                var parent = Darwin.open(url.path, flags | O_DIRECTORY)
+                guard parent >= 0 else { throw failure }
+                defer { Darwin.close(parent) }
+                let parts = relativePath.components(separatedBy: "/")
+                for part in parts.dropLast() {
+                    let next = Darwin.openat(parent, part, flags | O_DIRECTORY)
+                    guard next >= 0 else { throw failure }
+                    Darwin.close(parent)
+                    parent = next
+                }
+                fd = Darwin.openat(parent, parts.last!, flags | O_NONBLOCK)
+            } else {
+                fd = Darwin.open(url.path, flags | O_NONBLOCK)
+            }
+            guard fd >= 0 else { throw failure }
+            var info = stat()
+            guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
+                Darwin.close(fd)
+                throw failure
+            }
+            return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        }
     }
     let root: String
     let inputs: [Input]
@@ -26,17 +62,36 @@ struct LastDocument: Codable {
 
     #if INSITUTEX_SMOKE
     static func clearTestHistory() {
+        #if INSITUTEX_OVERLEAF
+        precondition(Bundle.main.bundleIdentifier == "local.pagetex.overleaf-tests")
+        #else
         precondition(Bundle.main.bundleIdentifier == "local.pagetex.smoke")
+        #endif
         UserDefaults.standard.removeObject(forKey: key)
     }
     #endif
 
     // Save As may have renamed the destination ZIP. Its internal main
     // filename still comes from the original suggested archive name.
-    init(saved url: URL, suggested: String, data: Data) {
+    init(saved url: URL, suggested: String, data: Data, projectRoot: String? = nil) {
         archive = suggested.hasSuffix(".zip")
-        root = archive ? String(suggested.dropLast(4)) + ".tex" : url.lastPathComponent
-        inputs = [Input(url: url, digest: Data(SHA256.hash(data: data)))]
+        let filename = String(suggested.dropLast(4)) + ".tex"
+        if archive, let projectRoot, Self.validKey(projectRoot),
+           (projectRoot as NSString).lastPathComponent == filename {
+            root = projectRoot
+        } else {
+            root = archive ? filename : url.lastPathComponent
+        }
+        inputs = [Input(url: url, digest: Data(SHA256.hash(data: data)), relativePath: nil)]
+    }
+
+    private static func validKey(_ name: String) -> Bool {
+        let forbidden = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "\\:"))
+        return name.components(separatedBy: "/").allSatisfy { part in
+            !part.isEmpty && !part.hasSuffix(".") && !part.hasSuffix(" ") &&
+            ![".git", ".gitmodules", "git~1"].contains(part.lowercased()) &&
+            part.rangeOfCharacter(from: forbidden) == nil
+        }
     }
 
     // The folder picker replaces the companion files, never the main file.
@@ -45,20 +100,25 @@ struct LastDocument: Codable {
         guard root.hasSuffix(".tex"), hashes[root] != nil else { return nil }
         var files: [Input] = []
         for (name, hash) in hashes {
-            guard name == (name as NSString).lastPathComponent,
-                  ["tex","bib","bst","pdf","png","jpg","jpeg"].contains((name as NSString).pathExtension),
+            guard Self.validKey(name),
+                  ["tex","bib","bst","sty","cls","pdf","png","jpg","jpeg"].contains((name as NSString).pathExtension),
                   let digest = Data(base64Encoded: hash), digest.count == 32 else { return nil }
-            let url: URL
-            if let folder, name != root {
-                url = folder.appendingPathComponent(name)
-                guard url.deletingLastPathComponent().standardizedFileURL.path == folder.standardizedFileURL.path
-                else { return nil }
+            let input: Input
+            if let folder {
+                if name == root {
+                    let path = folder.appendingPathComponent(name).standardizedFileURL.path
+                    guard selected.contains(where: { $0.standardizedFileURL.path == path }) else { return nil }
+                }
+                input = Input(url: folder, digest: digest, relativePath: name)
             } else {
                 let matches = selected.filter { $0.lastPathComponent == name }
                 guard matches.count == 1 else { return nil }
-                url = matches[0]
+                input = Input(url: matches[0], digest: digest, relativePath: nil)
             }
-            files.append(Input(url: url, digest: digest))
+            // Reject symlinks and special files before the first compile.
+            guard let handle = try? input.openRegular() else { return nil }
+            try? handle.close()
+            files.append(input)
         }
         self.root = root
         inputs = files
@@ -74,14 +134,11 @@ struct LastDocument: Codable {
         var remaining = archive ? 16_000_000 : 11_000_000
         var files: [String: String] = [:]
         for input in inputs {
-            let url = input.url, name = url.lastPathComponent
+            let name = input.name
+            guard files[name] == nil else { throw ReadFailure("Duplicate input “\(name)”.") }
             let data: Data
             do {
-                let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-                guard attributes[.type] as? FileAttributeType == .typeRegular else {
-                    throw CocoaError(.fileReadUnsupportedScheme)
-                }
-                let handle = try FileHandle(forReadingFrom: url)
+                let handle = try input.openRegular()
                 defer { try? handle.close() }
                 data = try handle.read(upToCount: remaining + 1) ?? Data()
             } catch {

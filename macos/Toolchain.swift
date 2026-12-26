@@ -114,6 +114,18 @@ struct ToolPaths: Codable, Equatable, Sendable {
             check(tool, tex.isEmpty ? "" : tex + "/" + tool, required: tool != "bibtex")
         }
         check("Python", interpreter)
+        #if INSITUTEX_BUNDLED && INSITUTEX_OVERLEAF
+        // A custom editor or interpreter can still be used for local files.
+        if home != bundle || interpreter != bundle + "/python/bin/python3" {
+            rows.append(ToolCheck(name: "Overleaf", detail: "Use the bundled editor and Python for Overleaf projects.",
+                                  ok: false, required: false))
+        }
+        #elseif INSITUTEX_OVERLEAF || INSITUTEX_OVERLEAF_PILOT
+        if home != bundle || interpreter != bundle + "/.venv/bin/python" {
+            rows.append(ToolCheck(name: "Overleaf", detail: "Reset the source folder and Python path to use this app’s original tools.",
+                                  ok: false, required: true))
+        }
+        #endif
         func project(_ suffix: String) -> String { home.isEmpty ? "" : home + suffix }
         check("Editor service", project("/experiments/incremental/live.py"), script: true)
         let engines = Self.engines(in: home)
@@ -142,6 +154,11 @@ struct ResolvedTools: Sendable {
     let texBin: String
     let searchPath: String
     let rows: [ToolCheck]
+    #if INSITUTEX_BUNDLED && INSITUTEX_OVERLEAF
+    var usesBundledEditor: Bool {
+        root == ToolPaths.bundledRoot && python == root + "/python/bin/python3"
+    }
+    #endif
     var issues: [String] {
         rows.filter { $0.required && !$0.ok }.map { $0.name + " — " + $0.detail }
     }

@@ -46,21 +46,24 @@ function openFigure(target) {
 
 // Use a plain TeX-safe basename. A new extension must not shadow another
 // occurrence that uses an extensionless path, even on a case-insensitive Mac.
-function graphicName(filename,encoded,files) {
+function graphicName(filename,encoded,files,original='') {
   const dot=filename.lastIndexOf('.');
   const ext=filename.slice(dot).toLowerCase();
+  const folder=original.slice(0,original.lastIndexOf('/')+1);
   const base=filename.slice(0,dot).replace(/[^A-Za-z0-9_-]+/g,'-')
     .replace(/^-+|-+$/g,'').slice(0,128) || 'figure';
-  if (files[base+ext]===encoded) return base+ext;
-  const used=new Set(Object.keys(files).map(n=>n.slice(0,n.lastIndexOf('.')).toLowerCase()));
+  if (files[folder+base+ext]===encoded) return folder+base+ext;
+  // A root-level insertion must not shadow a graphic TeX already finds
+  // through \graphicspath. Reserve stems regardless of their directory.
+  const used=new Set(Object.keys(files).map(n=>n.slice(n.lastIndexOf('/')+1,n.lastIndexOf('.')).toLowerCase()));
   let stem=base;
   for (let i=2;used.has(stem.toLowerCase());i++) stem=base+'-'+i;
-  return stem+ext;
+  return folder+stem+ext;
 }
 function projectSize(files) {
   let total=0;
   for (const [name,value] of Object.entries(files)) {
-    total+=/\.(tex|bib|bst)$/.test(name) ? new TextEncoder().encode(value).length :
+    total+=/\.(tex|bib|bst|sty|cls)$/.test(name) ? new TextEncoder().encode(value).length :
       value.length*3/4-(value.endsWith('==')?2:value.endsWith('=')?1:0);
   }
   return total;
@@ -89,8 +92,8 @@ function insertGraphic(field,project,name,caption,label) {
 function figureChange(field,image,encoded,caption,label) {
   const {file}=field;
   const files={...doc.project?.files,[file]:doc.source};
-  const project={root:doc.project?.root??file,files};
-  const name=graphicName(image.name,encoded,files);
+  const project={...doc.project,root:doc.project?.root??file,files};
+  const name=graphicName(image.name,encoded,files,field.asset);
   if (name===field.asset) throw Error('This is the current image. Choose another file.');
   files[name]=encoded;
   let ranges;

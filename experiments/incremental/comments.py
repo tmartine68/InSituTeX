@@ -1,4 +1,5 @@
 """Locate ordinary todonotes comments without interpreting their contents."""
+import re
 from typing import NamedTuple
 
 from captions import WRAPPERS, command_body
@@ -11,7 +12,16 @@ class Comment(NamedTuple):
     end: int
 
 
-COMMANDS = {r'\todo'}
+COMMANDS = {r'\todo',r'\InSituTodo'}
+
+
+def comment_command(root):
+    """Choose one command for the entire project, including included chapters."""
+    code = re.sub(r'(?<!\\)%[^\r\n]*','',root)
+    preamble = re.split(r'\\begin\s*\{document\}',code,maxsplit=1)[0]
+    if re.search(r'\\NewCommandCopy\{\\InSituTodo\}\{\\todo\}\s*\\let\\todo\\InSituOriginalTodo\b',preamble):
+        return r'\InSituTodo'
+    return r'\todo'
 
 
 def _comment(source,token):
@@ -20,12 +30,12 @@ def _comment(source,token):
         return Comment(token.start(),*body)
 
 
-def scan_comments(source,main,prose=frozenset()):
+def scan_comments(source,main,prose=frozenset(),command=r'\todo'):
     """Only literal calls. Ignore definitions, examples and nested notes."""
-    if r'\todo' not in source:
+    if command not in source:
         return
     containers = (WRAPPERS | prose) - {'table','tabular','thebibliography'}
-    yield from scan_commands(source,main,COMMANDS,_comment,
+    yield from scan_commands(source,main,{command},_comment,
                              lambda env: all(e in containers for e in env),
                              NO_ARGUMENT | {r'\item',r'\maketitle',r'\listoftodos'})
 

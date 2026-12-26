@@ -4,10 +4,12 @@
 revise it, double-click an equation to edit its LaTeX, or open the source
 alongside the page. Both views edit the same ordinary `.tex` files.
 
-![In Situ TeX showing the Comment and Line spacing controls above the typeset sample manuscript](docs/in-situ-tex.png)
+![In Situ TeX with Find, Comment, line spacing and Page Width above the typeset sample](docs/in-situ-tex.png)
 
 In Situ TeX is an experimental macOS word processor. It runs locally in its
-own window using AppKit, WebKit and a TeX engine. No account is required.
+own window using AppKit, WebKit and a TeX engine. Editing local files needs
+no account. Version 1.8 adds optional [manual Overleaf sync](docs/OVERLEAF_PROJECTS.md),
+Find and Replace, nested project folders and automatic Page Width zoom.
 
 > **Use trusted files and keep a backup.** TeX can execute code. Compilation
 > runs with your local permissions. Keep the editor service on loopback and
@@ -15,7 +17,7 @@ own window using AppKit, WebKit and a TeX engine. No account is required.
 
 ## Download for Mac
 
-[**Download In Situ TeX 1.7.2 for Apple Silicon**](https://github.com/tmartine68/InSituTeX/releases/download/v1.7.2/InSituTeX-1.7.2-macOS-arm64.dmg)
+[**Download In Situ TeX 1.8.0 for Apple Silicon**](https://github.com/tmartine68/InSituTeX/releases/download/v1.8.0/InSituTeX-1.8.0-macOS-arm64.dmg)
 · [All releases and source downloads](https://github.com/tmartine68/InSituTeX/releases)
 
 1. Use an Apple Silicon Mac with macOS 26 or later and a full
@@ -23,9 +25,10 @@ own window using AppKit, WebKit and a TeX engine. No account is required.
 2. Open the downloaded disk image and drag **In Situ TeX** into **Applications**.
 3. Eject the image and open **In Situ TeX** from Applications. The app
    includes the editor, its Python runtime and its incremental TeX engines.
-   You can use it without Homebrew, Xcode or a copy of this repository.
+   Local editing works without Homebrew, Xcode or a copy of this repository.
+   Optional Overleaf sync requires Git from Apple's Command Line Tools or Xcode.
 
-The 1.7.2 app and disk image are signed with Developer ID and notarized by
+The 1.8.0 app and disk image are signed with Developer ID and notarized by
 Apple. macOS may still ask you to confirm the first launch of a downloaded
 app. The release includes SHA-256 checksums and corresponding source.
 
@@ -47,9 +50,27 @@ app. The release includes SHA-256 checksums and corresponding source.
    **⇧⌘E** exports a PDF. Save before quitting. Reopening the last trusted
    file does not recover unsaved work.
 
-For an existing project, open the main `.tex` file and choose its folder
-when prompted. Use a single folder with simple filenames. The importer
-supports linked `.tex`, `.bib`, `.bst`, PDF, PNG and JPEG files.
+For an existing project, open the main `.tex` file and choose the project
+folder when prompted. Chapters, bibliographies, local styles, classes
+and figures can live in subfolders. The editor preserves their relative
+paths when saving a ZIP. Use simple, literal filenames in LaTeX commands.
+
+## Manual Overleaf sync (experimental)
+
+Start with a duplicate of a trusted paper. **Git updates can move or remove
+Overleaf review comments and tracked changes.** You'll need Git access to
+that project, an Overleaf Git token and Apple's Command Line Tools or Xcode.
+
+1. Choose **File → Open from Overleaf…** (**⌥⌘O**) and paste the project
+   address. Enter the token separately in the secure Mac prompt.
+2. Review the files and choose the main document before trusting the project.
+   Edit the local copy offline or reopen it from **Saved Overleaf Projects…**.
+3. Choose **Overleaf → Sync Now** (**⌥⌘S**) to exchange changes. The first
+   send requires approval for that project. Use **Review Changes…** to
+   resolve conflicts, then sync again.
+
+Sync runs only on request. See the [Overleaf guide](docs/OVERLEAF_PROJECTS.md)
+for setup, local copies, backups and limitations.
 
 ## Find or change the typesetting tools
 
@@ -132,6 +153,11 @@ bash macos/build.sh
 open ".local/In Situ TeX.app"
 ```
 
+For the manual Overleaf client, use `bash macos/build.sh --overleaf` and
+open `.local/overleaf/In Situ TeX Overleaf.app`. The default source build
+uses simulated projects. See the [release build instructions](macos/release/README.md)
+to build a self-contained Mac app.
+
 The build scripts extract TeXpresso revision `e8df770` into disposable
 directories under `.local` before applying the patches. Keep the checkout,
 virtual environment and compiled engines in place. The app can be copied to
@@ -140,6 +166,54 @@ The app starts or reuses a local
 service on `127.0.0.1:8768` and loads the current editor from the checkout.
 
 ## How it works and current limits
+
+### Page zoom
+
+The editor starts in **Page Width**. The page fits the available
+space when you resize the window or open and close **LaTeX source**.
+Choose a percentage in the toolbar for a fixed size, or use **−** and **+**
+to adjust it. Choose **Page Width** again or press **⌘0** in the Mac app
+to restore automatic fitting. Zoom leaves the LaTeX and exported PDF unchanged.
+
+### Finding and replacing text
+
+Click the magnifying glass beside **Edit** or
+press **⌘F**. Type to highlight matches, then use **Enter** and
+**Shift–Enter** to move forward and back. **Aa** matches case. **Esc**
+closes the bar. **⌘G** and **⇧⌘G** continue searching.
+
+- **Pages** searches printed text across the manuscript, including
+  generated references. A match becomes a text selection only where the
+  editor can verify the complete source range. Images, unusual fonts and
+  math may have no searchable text.
+- **Source** finds literal commands, comments and keys in the open
+  project's LaTeX and BibTeX files. Press **⌘F** in the source editor to
+  start here. With unapplied edits, Find stays in the current draft.
+
+Expand **Replace** in the Find bar or choose **Edit → Find and Replace…**
+(**⌥⌘F**). Enter the new text or leave it empty to delete the match.
+**Replace** changes the current occurrence and advances to the next
+editable one. **Replace All** changes all eligible occurrences in a
+single undo step, even across files.
+
+In **Pages**, type ordinary text. In Situ TeX escapes LaTeX symbols
+and skips protected matches such as generated references. **Source**
+uses your replacement literally, including backslashes, and can change
+commands, comments and BibTeX entries. The editor checks the proposed
+document with LaTeX before committing a replacement. In a draft, only
+the current text area changes until you choose **Apply source edits**.
+
+### Typing on the page
+
+Type or paste ordinary text directly on the page.
+Parentheses and colons stay as typed. For example, `(check: 1 of 2)`
+remains exactly that in the source. Typing `50% & $5` saves
+`50\% \& \$5`. A brief notice appears when the editor escapes a symbol.
+You can copy the printed text or delete a symbol in one step.
+
+Use **Equation** for math and **LaTeX source** to enter commands directly.
+In LaTeX, `\(` and `\)` delimit inline math. A character that the current
+font cannot display may have no editable position on the page.
 
 ### Line spacing
 
@@ -174,9 +248,15 @@ inline placement for narrow margins. Double-click a typeset note to edit
 it or choose **Delete comment**. Undo restores a deleted note.
 
 Comments use standard LaTeX `\todo{…}` and `\todo[inline]{…}`. The first
-insertion adds `\usepackage{todonotes}` to the main file if needed. Notes
-appear in PDF exports. Hidden or ambiguous notes and custom macros may
-require source editing.
+insertion adds `\usepackage{todonotes}` to the main file if needed. If the
+document already defines `\todo` and loading the package would conflict,
+the editor preserves the original command and adds a preamble block that
+gives new notes the name `\InSituTodo`. This requires a recent LaTeX kernel
+with `\NewCommandCopy` and `\ExpandArgs`. Undoing the first insertion also
+removes the added setup.
+
+Notes appear in PDF exports. Hidden or ambiguous notes and custom macros
+may require source editing.
 
 ### Editing and typesetting
 
@@ -232,6 +312,9 @@ npm ci --ignore-scripts
 node --test experiments/incremental/bib-fields.cjs
 node experiments/incremental/startup.cjs
 node experiments/incremental/browser.cjs
+node experiments/incremental/find.cjs
+node experiments/incremental/replace.cjs
+node experiments/incremental/zoom.cjs
 node experiments/incremental/project.cjs
 ```
 

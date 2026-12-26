@@ -9,9 +9,10 @@ import pymupdf
 
 from captions import scan_captions
 from cells import Cell, ruled_cells, scan_cells
-from comments import comment_frames, scan_comments, tag_comment
+from comments import comment_command, comment_frames, scan_comments, tag_comment
 from equations import units
-from figures import resolve_graphic, scan_figures
+from figures import graphics_paths, resolve_graphic, scan_figures
+from project_inputs import UNBRACED_INPUT, input_paths, uses_natmove
 
 # Only enter these literal text arguments. Skip other balanced groups,
 # math, comments, optional arguments, definitions and non-prose environments.
@@ -20,10 +21,24 @@ TEXT = {'emph','textbf','textit','texttt','textrm','textsf','textnormal',
         'author','bigtitle','lead','kicker'}
 PROSE = {'document','table','tabular','abstract','thebibliography','proof','theorem','lemma','prop','cor',
          'enumerate','itemize','quotation','quote','center','description'}
-TOKEN = re.compile(r'\\(?:begin|end)\{([^{}]+)\}|\\[a-zA-Z@]+\*?|\\.|%[^\r\n]*|\$\$?|[{}\[\]]|[A-Za-z0-9 .,!?;:\'-]+|.',re.S)
+# These complete source tokens each print one literal character. Keep them
+# separate from arbitrary macros and never expose a stop inside their syntax.
+ESCAPES = {**{'\\'+c:c for c in '{}$%#&_'},
+           '{[}':'[', '{]}':']', r'\textbackslash{}':'\\', r'\textasciicircum{}':'^',
+           r'\textasciitilde{}':'~', r'\textbar{}':'|', r'\textless{}':'<', r'\textgreater{}':'>',
+           r'\textasciigrave{}':'`', r'\textquotedbl{}':'"', r'\textquotesingle{}':"'"}
+TEX_PUNCTUATION = {'’':"'",'‘':'`','”':'"','“':'``','–':'--','—':'---'}
+LIGATURES = {'ff','fi','fl','ffi','ffl'}
+TOKEN = re.compile(r'\\(?:begin|end)\{([^{}]+)\}|' + UNBRACED_INPUT +
+                   r'|(?P<literal>'+'|'.join(map(re.escape,ESCAPES))+r')'
+                   r'|\\[a-zA-Z@]+\*?|\\.|%[^\r\n]*|\$\$?|[{}\[\]]'
+                   # A missing glyph in the chosen font should not prevent
+                   # verification of adjacent ordinary prose.
+                   r'|(?P<plain>[A-Za-z0-9 .,!?;:\'"`()+*/@<>=|-]+|[^\x00-\x7f]+)|.',re.S)
 DEFINITION = re.compile(r'\\(?:(?:re)?newcommand|providecommand|(?:[egx])?def|usepackage|Declare\w+)\b')
 CITE = re.compile(r'\\cite[tp]?\*?\s*(?:\[[^\[\]%]*\]\s*){0,2}'
                   r'\{\s*[A-Za-z0-9_:.+/-]+(?:\s*,\s*[A-Za-z0-9_:.+/-]+)*\s*\}')
+NATMOVE_PUNCT = re.compile(r'[.,;:]*')
 SHORT_HEADING = re.compile(r'\s*\[[^\[\]{}%]*\]\s*(?=\{)')
 STYLE = re.compile(
     r'\\newenvironment\{((?:InSituTeX|PageTeX)[A-Za-z][A-Za-z0-9]{0,35})\}'
@@ -55,7 +70,7 @@ def literals(source, main, include_citations=False, styles=frozenset()):
         yield start,end
 
 
-def literal_ranges(source, main, include_citations, styles=frozenset()):
+def literal_ranges(source, main, include_citations, styles=frozenset(), *, visual=False, author=False):
     active = not main
     prose = PROSE | styles
     groups, env = [], []
@@ -74,10 +89,9 @@ def literal_ranges(source, main, include_citations, styles=frozenset()):
             active = True
             skip = False
         if not active and not groups:
-            # In the preamble enter only a top-level title declaration.
-            # The ordinary group logic handles its text until the closing
-            # brace. Never instrument package options, authors or definitions.
-            if t=='{' and not preamble_depth and previous==r'\title':
+            # Keep title and single-file author editing available when a
+            # literal escape routes a standalone file through this renderer.
+            if t=='{' and not preamble_depth and (previous==r'\title' or (author and previous==r'\author')):
                 groups.append(True)
             elif t in ('{','[') or (m[1] and t.startswith(r'\begin')):
                 preamble_depth += 1
@@ -103,6 +117,11 @@ def literal_ranges(source, main, include_citations, styles=frozenset()):
             math = None
         elif math:
             continue
+        elif m['unbraced']:
+            # A marker inside an unbraced filename breaks the diagnostic
+            # TeX pass and loses the edit map even for unrelated chapters.
+            previous = ''
+            continue
         elif t in (r'\section',r'\subsection'):
             # Keep an optional running head out of the editable range.
             option = SHORT_HEADING.match(source,m.end())
@@ -121,7 +140,7 @@ def literal_ranges(source, main, include_citations, styles=frozenset()):
             if cite:
                 yield cite.start(),cite.end(),'cell' if 'tabular' in env else 'citation'
         elif (not skip and not previous.startswith('\\') and all(groups) and all(e in prose for e in env)
-              and re.search('[A-Za-z]',t) and not t.startswith(('\\','%'))):
+              and (m['plain'] or (visual and m['literal'])) and t.strip() and (visual or re.search('[A-Za-z]',t))):
             # A heading or table can have editable letters without being a
             # safe place for a new display. Report scope from the parser,
             # independent of other math or citations on this source line.
@@ -133,7 +152,7 @@ def literal_ranges(source, main, include_citations, styles=frozenset()):
                 scope = 'body'
             yield m.start()+len(t)-len(t.lstrip()),m.end()-len(t)+len(t.rstrip()),scope
         if t.strip():
-            previous = '' if m[1] in styles or t == r'\begin{document}' or t in {
+            previous = '' if m['literal'] or (author and t==r'\and') or m[1] in styles or t == r'\begin{document}' or t in {
                 r'\InSituTeXEndHeading',r'\PageTeXEndHeading',r'\maketitle',
                 r'\\',r'\newpage',r'\clearpage',r'\noindent',r'\par',r'\item',
                 r'\)',r'\]',r'\end{equation}',r'\end{equation*}',r'\end{figure}',r'\end{figure*}',
@@ -156,6 +175,7 @@ class MarkedRange(NamedTuple):
     detail: str | None = None
     cell: tuple[int,int,int] | None = None
     command: tuple[int,int] | None = None
+    punctuation: str = ''
 
 
 def marker(number, positioned=False):
@@ -166,18 +186,34 @@ def marker(number, positioned=False):
     return r'\special{pdf:%s q 1 g 0 0 .125 %.3f re f Q}'%(mode,.25+number/1000)
 
 
-def tag(source, name, main, records, styles=frozenset(), files=()):
+def citation_space(before):
+    r"""Find the glue a superscript citation may remove with \unskip."""
+    prefix = before.rstrip(' \t~')
+    # A single line ending can also print as a space. Never place a
+    # marker inside a comment, across a paragraph break or inside \~.
+    if prefix.endswith(('\r','\n')):
+        line = prefix[:-2] if prefix.endswith('\r\n') else prefix[:-1]
+        if '%' not in line.rsplit('\n',1)[-1] and not line.rstrip(' \t~').endswith(('\r','\n')):
+            prefix = line.rstrip(' \t~')
+    return len(before) if prefix.endswith('\\') else len(prefix)
+
+
+def tag(source, name, main, records, styles=frozenset(), files=(), prefixes=(), note=r'\todo',
+        natmove=False):
     pieces = []
     last = offset = 0
-    ranges = [(a,b,scope,None) for a,b,scope in literal_ranges(source,main,include_citations=True,styles=styles)]
+    # The checkpoint classifier calls literals() separately. Only the
+    # visual map also includes escapes and punctuation- or number-only runs.
+    ranges = [(a,b,scope,None) for a,b,scope in literal_ranges(
+        source,main,include_citations=True,styles=styles,visual=True,author=len(files)==1)]
     # Mark the complete caption command *inside* its float. Its output can
     # move to a different page, and includes a generated prefix like Figure 2.
     # Only the body inside the braces belongs in the editor.
     ranges.extend((field.command,field.end+1,'caption',field) for field in scan_captions(source,main,styles))
     ranges.extend((field.command,field.end+1,'comment',field)
-                  for field in scan_comments(source,main,PROSE | styles))
+                  for field in scan_comments(source,main,PROSE | styles,note))
     for field in scan_figures(source,main,styles):
-        asset = resolve_graphic(source[field.start:field.end],files)
+        asset = resolve_graphic(source[field.start:field.end],files,prefixes)
         if asset:
             ranges.append((field.command,field.end+1,'figure',(field,asset)))
     # Cell endpoints enclose the existing per-word and citation tags. At a
@@ -186,7 +222,16 @@ def tag(source, name, main, records, styles=frozenset(), files=()):
         ranges.append((field.start,field.start,'cell',field))
         ranges.append((field.end,field.end,'end',field))
     cell_id = None
+    punctuation_at = None
     for a,b,scope,field in sorted(ranges,key=lambda r:r[:2]):
+        if a==punctuation_at and field is None:
+            # The preceding citation already emitted this punctuation.
+            # Keep the following words at their original source offsets.
+            a = last
+            while a<b and source[a]==' ':
+                a += 1
+            if a>=b:
+                continue
         if a<last:
             continue
         before,run = source[last:a],source[a:b]
@@ -223,9 +268,23 @@ def tag(source, name, main, records, styles=frozenset(), files=()):
             pieces.extend([before,r'\leavevmode\hbox{\setbox0=\hbox{',run,
                            r'}\raise\ht0\hbox{',marker(2*i,True),
                            r'}\copy0\lower\dp0\hbox{',marker(2*i+1,True),'}}'])
-        elif run.startswith('\\'):
+        elif run.startswith('\\') and run not in ESCAPES:
+            glue = ''
             if field is None:
-                records[i] = MarkedRange('citations',name,offset,offset+units(run))
+                # natmove examines both the preceding glue and the next
+                # literal token. Interposing a special at either edge
+                # changes line and page breaks in the diagnostic copy.
+                end = offset+units(run)
+                punctuation = ''
+                if natmove and re.match(r'\\cite\s*\{',run):
+                    split = citation_space(before)
+                    before,glue = before[:split],before[split:]
+                    punctuation = NATMOVE_PUNCT.match(source,b)[0]
+                    if punctuation:
+                        punctuation_at = b
+                        b += len(punctuation)
+                        run += punctuation
+                records[i] = MarkedRange('citations',name,offset,end,punctuation=punctuation)
             else:
                 start = offset+units(source[a:field.start])
                 records[i] = MarkedRange('captions',name,start,offset+units(run)-1,field.kind)
@@ -233,7 +292,7 @@ def tag(source, name, main, records, styles=frozenset(), files=()):
                 # the final space would keep its glue and shift a centered image.
                 if field.kind=='figure':
                     before += r'\ifhmode\par\fi'
-            pieces.extend([before,marker(2*i),run,marker(2*i+1)])
+            pieces.extend([before,marker(2*i),glue,run,marker(2*i+1)])
         else:
             # Use three decimal RGB components that survive xdvipdfmx rounding.
             color = (137, 100+i//800, 100+i%800)
@@ -307,6 +366,16 @@ def figure_boxes(pairs, clean, tagged, page):
 
 def marked_boxes(record, glyphs, frame=None, bounds=None):
     """One target per cell, separate lines for objects that can wrap in prose."""
+    if record.punctuation:
+        # Only the command is a citation target. natmove can put the
+        # delimiter before the number, leave it after, or elide a period.
+        text = ''.join(c for _,c,_ in glyphs)
+        if text.startswith(record.punctuation):
+            glyphs = glyphs[len(record.punctuation):]
+        elif text.endswith(record.punctuation):
+            glyphs = glyphs[:-len(record.punctuation)]
+        elif text[:1] in '.,;:' or text[-1:] in '.,;:':
+            return
     boxes = []
     for page,_,(x,y,right,bottom) in glyphs:
         if right<=x or bottom<=y:
@@ -359,21 +428,28 @@ def body_files(root, files):
         code = re.sub(r'(?<!\\)%[^\r\n]*','',source)
         if name == root:
             code = code.partition(r'\begin{document}')[2]
-        for child in reversed(re.findall(r'\\(?:input|include)\s*\{([^{}]+)\}',code)):
-            child = child.removeprefix('./')
-            pending.append(child if child.endswith('.tex') else child+'.tex')
+        pending.extend(reversed(list(input_paths(code))))
 
 
 def verified_hits(record, glyphs):
     """Accept a complete ordered run or nothing. No substring searches."""
     name,start,run,body = record
+    escaped = ESCAPES.get(run)
+    if escaped:
+        # Only a single identical glyph can verify an atomic escape, even
+        # if the project has redefined one of the standard commands.
+        if len(glyphs)!=1 or glyphs[0][1]!=escaped:
+            return []
+        run = escaped
     hits = []
     j = 0
+    offset = start
     for k,(page,c,box) in enumerate(glyphs):
         if c==' ':
             continue
         while j<len(run) and run[j]==' ':
             j += 1
+            offset += 1
         if j==len(run):
             return []
         if c=='-' and run[j]!='-' and 0<k<len(glyphs)-1:
@@ -381,14 +457,26 @@ def verified_hits(record, glyphs):
             next_page,_,following = glyphs[k+1]
             if next_page!=page or abs(following[1]-box[1])>3:
                 continue
-        text = unicodedata.normalize('NFKC',c)
-        if c=='’':
-            text = "'"
+        text = c
+        direct = c==run[j]
+        if not direct:
+            # XeTeX's standard text mapping uses typographic quotes. A
+            # ligature can verify the rest of a run but has no inner edges.
+            text = TEX_PUNCTUATION.get(c) or unicodedata.normalize('NFKC',c)
+            if c=='”' and run.startswith("''",j):
+                text = "''"
+            direct = (len(text)==1 and c in '’‘”') or text in LIGATURES
         if not run.startswith(text,j):
             return []
-        # Never divide a ligature into invented character positions.
-        if c==text and box[2]>box[0] and box[3]>box[1]:
-            hits.append((page,[start+j,*(round(v,2) for v in box),name,int(body)]))
+        width = len(text) if text.isascii() else units(text)
+        if escaped:
+            width = len(record.text)
+        if direct and box[2]>box[0] and box[3]>box[1]:
+            hit = [offset,*(round(v,2) for v in box),name,int(body)]
+            if width>1:
+                hit.append(offset+width)
+            hits.append((page,hit))
+        offset += width
         j += len(text)
     return hits if j==len(run) else []
 
@@ -397,8 +485,12 @@ def tagged_files(root,files):
     records = {}
     tagged = files.copy()
     styles = style_environments(files[root])
+    main = files[root].decode()
+    prefixes = graphics_paths(main)
+    note = comment_command(main)
+    natmove = uses_natmove(files)
     for name,source in body_files(root,files):
-        tagged[name] = tag(source,name,name==root,records,styles,files).encode()
+        tagged[name] = tag(source,name,name==root,records,styles,files,prefixes,note,natmove).encode()
     return tagged,records
 
 
@@ -417,8 +509,15 @@ def compile_tags(folder,root,files):
 
 
 def same_glyph(g,h):
+    width = h[5][2]-h[5][0]
+    tolerance = min(.5,width*.25)
+    # MuPDF reports the remaining characters of a ligature as zero-width
+    # continuations (gid -1). Subpixel roundoff must not veto an entire
+    # paragraph. These components never contribute a clickable box.
+    if h[2]==-1 and width==0 and g[5][2]==g[5][0]:
+        tolerance = .005
     return (g[1:3]==h[1:3] and g[6:8]==h[6:8] and g[7]==(1,0)
-            and abs(g[3]-h[3])<=min(.5,(h[5][2]-h[5][0])*.25) and abs(g[4]-h[4])<=.1)
+            and abs(g[3]-h[3])<=tolerance and abs(g[4]-h[4])<=.1)
 
 
 def align_page(actual,original):
@@ -499,6 +598,15 @@ def map_prose(records,output,tagged_output,pages):
                         aligned = False
                         continue
                     for key in keys:
+                        # A split fi/ffi trace has one ink box, then one
+                        # or more zero-width components at its origin.
+                        # Verify the full cluster, exposing only its edges.
+                        if key==color and h[2]==-1 and h[5][0]==h[5][2] and runs[key]:
+                            pg,prev,box = runs[key][-1]
+                            cluster = unicodedata.normalize('NFKC',prev+chr(code))
+                            if pg==i and box[:2]==h[5][:2] and cluster in LIGATURES:
+                                runs[key][-1] = (pg,cluster,box)
+                                continue
                         runs[key].append((i,chr(code),h[5]))
                 # Empty cells need coincident markers plus either four
                 # verified rules or matching text geometry across the page.

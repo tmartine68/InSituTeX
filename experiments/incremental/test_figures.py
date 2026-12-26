@@ -72,7 +72,7 @@ $\includegraphics{math}$ \[\includegraphics{display}\]
 
     def test_unsupported_syntax_and_unclosed_float(self):
         for source in (r'\includegraphics{\name.png}',r'\includegraphics{../image.pdf}',
-                       r'\includegraphics{dir/image.pdf}',r'\includegraphics{/image.pdf}',
+                       r'\includegraphics{dir/../image.pdf}',r'\includegraphics{/image.pdf}',
                        r'\includegraphics{{name}.png}',r'\includegraphics[width=2cm{image}',
                        r'\includegraphics[0,0][2,2]{image}',r'\includegraphics{image',
                        r'\includegraphics[foo={\includegraphics{x}}]{image}',
@@ -84,14 +84,15 @@ $\includegraphics{math}$ \[\includegraphics{display}\]
             with self.subTest(source=source):
                 self.assertEqual(self.paths(source),[])
 
-    def test_only_resolve_unique_flat_images(self):
+    def test_only_resolve_unique_project_images(self):
         files = {'one.pdf','one.png','two.jpg','three.jpeg','main.tex','other.eps','dir/a.png'}
         for path,name in [('./one.pdf','one.pdf'),('one.png','one.png'),('./two','two.jpg'),
-                          ('three','three.jpeg'),('three.jpeg','three.jpeg')]:
+                          ('three','three.jpeg'),('three.jpeg','three.jpeg'),
+                          ('dir/a.png','dir/a.png'),('./dir/a','dir/a.png')]:
             with self.subTest(path=path):
                 self.assertEqual(resolve_graphic(path,files),name)
         for path in ('one','./one','Two','one.jpeg','missing','main.tex','other.eps',
-                     'dir/a.png','../one.png','././one.png',r'\name'):
+                     'a.png','dir/../one.png','../one.png','././one.png',r'\name'):
             with self.subTest(path=path):
                 self.assertIsNone(resolve_graphic(path,files))
 

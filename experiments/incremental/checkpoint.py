@@ -1,4 +1,4 @@
-"""Bounded, disposable TeXpresso XeTeX checkpoints for flat input projects."""
+"""Bounded, disposable TeXpresso XeTeX checkpoints for static inputs."""
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
@@ -10,7 +10,7 @@ import tempfile
 import time
 
 from bibliography import auxiliary, bib_inputs, run_bibtex
-from bridge import CACHE_ROOT, ENGINES, format_cache
+from bridge import CACHE_ROOT, ENGINES, LITERAL, format_cache
 from captions import caption_ranges
 from cells import scan_cells
 from prose import literals, style_environments, tagged_files
@@ -26,8 +26,12 @@ class Restart(Exception):
 
 
 def supports(root, files):
+    # Checkpoint source IDs use full paths. Output streams are still flat
+    # and package code may have untracked dependencies or write new files.
+    if '/' in root or any(name.endswith(('.sty','.cls')) for name in files):
+        return False
     sources = [raw for name,raw in files.items() if name.endswith('.tex')]
-    # The checkpoint adapter handles static flat inputs and the ordinary
+    # The checkpoint adapter handles static inputs and the ordinary
     # aux/out/bbl streams. Leave other file I/O and dynamic dependencies to stock.
     unsupported = (rb'\\(?:include|includeonly|openin|openout|read|write|inputlineno|'
                    rb'filemoddate|filesize|filedump|mdfivesum|tableofcontents|'
@@ -47,7 +51,7 @@ def prose_edit(old, new, main, styles=frozenset()):
     while min(b,c)>a and old[b-1]==new[c-1]:
         b -= 1
         c -= 1
-    if not re.fullmatch(rb'[A-Za-z0-9 .,!?]*',old[a:b]+new[a:c]):
+    if not re.fullmatch(LITERAL+rb'*',old[a:b]+new[a:c]):
         return False
     start = len(old[:a].decode())
     return any(lo<=start and start+b-a<=hi for lo,hi in literals(old.decode(),main,styles=styles))
@@ -201,6 +205,8 @@ class Chain:
     def run(self,files,reload_labels=False):
         for name,data in files.items():
             if self.files.get(name)!=data:
+                if '/' in name:
+                    (self.folder/name).parent.mkdir(parents=True,exist_ok=True)
                 (self.folder/name).write_bytes(data)
         started = time.monotonic()
         if not self.proc:
@@ -247,6 +253,8 @@ class Session:
 
     def begin(self,root,seed):
         self.close()
+        if any('/' in name for name in seed):
+            raise Restart('checkpoint engine requires flat output streams')
         self.root = root
         self.seed = seed
         self.tmp = tempfile.TemporaryDirectory(prefix='pagetex-resume-')

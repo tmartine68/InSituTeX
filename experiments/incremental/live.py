@@ -1,4 +1,9 @@
-"""Local In Situ TeX browser adapter for trusted TeX projects."""
+"""Local In Situ TeX browser adapter for trusted TeX projects.
+
+The Mac development launcher fingerprints this file to reload the service.
+Project hits can span a complete literal escape or ligature. The diagnostic
+pass preserves ACS punctuation outside the editable citation range.
+"""
 import atexit
 import base64
 from collections import Counter, defaultdict
@@ -17,7 +22,7 @@ import time
 
 from checkpoint import Session
 from equations import regions
-from project import archive, unpack, render_project
+from project import archive, unpack, render_project, search_line
 from bridge import (BUILD, CACHE, Engine, MAIN, ROOT, RUNTIME, check_page_count,
                     format_cache, resolve_page, source_lookup)
 
@@ -43,6 +48,27 @@ def delta(old, new):
         tail += 1
     return (len(old[:start].encode()), len(old[start:len(old)-tail].encode()),
             new[start:len(new)-tail])
+
+
+def printed_lines(frame):
+    """Pair read-only TeXpresso text with its same-revision geometry."""
+    rows = frame.get('search')
+    geometry = frame['geometry']
+    if not rows or sum(map(len,rows))!=len(geometry):
+        return
+    boxes = iter(geometry)
+    lines = []
+    for codes in rows:
+        chars = []
+        for code in codes:
+            x,_,top,bottom,right = next(boxes)
+            # Do not join words across an unknown or unnamed XDV glyph.
+            c = chr(code) if 32<=code<=0x10ffff and not 0xd800<=code<=0xdfff else '\ufffd'
+            chars.append((c,x,top,right,bottom))
+        line = search_line(chars)
+        if line and line[0].replace('\ufffd','').strip():
+            lines.append(line)
+    return lines
 
 
 def pages_for(raw, frames, files, directory):
@@ -78,6 +104,9 @@ def pages_for(raw, frames, files, directory):
         png = (directory/f'page-{i}.png').read_bytes()
         pages.append(dict(width=width/2,height=height/2,hits=hits,equations=formulas[i],
                           image='data:image/png;base64,'+base64.b64encode(png).decode()))
+        # Older frontend binaries supply only editable glyphs.
+        if lines := printed_lines(frame):
+            pages[-1]['search'] = lines
     return pages
 
 
@@ -161,7 +190,7 @@ class Live(Engine):
                 self.files[m[1]] = m[2]
             elif m[:2] == ['append','out'] and re.search(r'(?m)^! ',m[-1]):
                 errors.append(m[-1])
-            elif kind in ('size','geometry','pagetex','raster','boxes'):
+            elif kind in ('size','geometry','pagetex','raster','boxes','search'):
                 frames[m[1]][kind] = m[2:] if kind=='size' else m[2]
             elif kind == 'complete':
                 if m[1]!=self.sequence or m[3]!=digest:
@@ -239,6 +268,8 @@ class Handler(BaseHTTPRequestHandler):
                  '/heading-styles.js':(HERE/'heading-styles.js','application/javascript; charset=utf-8'),
                  '/scroll-sync.js':(HERE/'scroll-sync.js','application/javascript; charset=utf-8'),
                  '/spacing.js':(HERE/'spacing.js','application/javascript; charset=utf-8'),
+                 '/page-text.js':(HERE/'page-text.js','application/javascript; charset=utf-8'),
+                 '/find.js':(HERE/'find.js','application/javascript; charset=utf-8'),
                  '/live.js':(HERE/'live.js','application/javascript; charset=utf-8'),
                  '/sample.tex':(SAMPLE,'text/plain; charset=utf-8')}
         if self.path not in files:
@@ -260,7 +291,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError('Source too large for this demo.')
             body=json.loads(self.rfile.read(n))
             source=body['source']
-            if not isinstance(source,str) or not source.strip() or '\0' in source:
+            if (not isinstance(source,str) or '\0' in source
+                    or (body.get('project') is None and not source.strip())):
                 raise ValueError('Expected a nonempty UTF-8 document.')
             if body.get('project') is not None:
                 project=body['project']

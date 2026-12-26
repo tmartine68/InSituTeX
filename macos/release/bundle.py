@@ -2,6 +2,7 @@
 from pathlib import Path
 import argparse
 import os
+import plistlib
 import re
 import shutil
 import subprocess
@@ -9,9 +10,14 @@ import tarfile
 import signing
 
 ROOT = Path(__file__).resolve().parents[2]
-EDITOR = """live.py bridge.py checkpoint.py project.py prose.py bibliography.py captions.py
+EDITOR = """live.py bridge.py checkpoint.py project.py project_paths.py project_inputs.py prose.py bibliography.py captions.py
 cells.py comments.py equations.py figures.py live.html library.css bib-fields.js library.js citations.js
-captions.js comments.js figures.js tables.js heading-styles.js scroll-sync.js spacing.js live.js""".split()
+captions.js comments.js figures.js tables.js heading-styles.js scroll-sync.js spacing.js page-text.js live.js find.js""".split()
+# These modules are launched by the native app only. The worker registers
+# its two development modes only when their separate fixtures exist.
+WORKERS = """project_store.py project_worker.py overleaf_worker.py overleaf_exchange.py
+overleaf_transport.py overleaf_sync.py overleaf_merge.py""".split()
+BRIDGES = ['desktop.js', 'managed.js']
 BINARIES = ['tagged-txp/build/browser', 'tagged-txp/build/texpresso-xetex',
             'project-txp/build/texpresso-xetex']
 LIBS = {
@@ -57,11 +63,82 @@ def relocate(app, python, executables):
         if options:
             subprocess.run(['install_name_tool', *options, path], check=True)
 
-def verify_and_sign(app, signer=None):
-    machos = []
+def support_file(path, resources):
+    """Restrict the two upstream trees that vary between Python and library versions."""
+    if path.is_relative_to(resources/'Notices'):
+        return path.suffix.lower() in ('', '.txt', '.md', '.html', '.lib', '.gpl3')
+    python = resources/'runtime/python'
+    if path.is_relative_to(python/'lib/python3.14'):
+        return path.name == 'fetch_macholib' or path.suffix in (
+            '.py', '.so', '.dylib', '.rst', '.ini', '.css', '.typed', '.ctypes', '.bat')
+    return path == python/'bin/python3'
+
+def verify_local_editor(app):
+    """Require the manual Mac client, with no sync interface on the web server."""
+    contents = app/'Contents'
+    resources = contents/'Resources'
+    runtime = resources/'runtime'
+    editor = runtime/'experiments/incremental'
+    expected = ({editor/name for name in EDITOR + WORKERS}
+                | {runtime/'engines'/name for name in BINARIES}
+                | {runtime/'latex-word-prototype/sample.tex'})
+    bridges = {resources/name for name in BRIDGES}
+    shell = {contents/'Info.plist', contents/'MacOS/In Situ TeX', resources/'In Situ TeX.icns',
+             contents/'CodeResources', contents/'_CodeSignature/CodeResources'}
+    shell.update(contents/'Frameworks'/name for name in LIBS)
+    if app.is_symlink():
+        raise ValueError('Unexpected symlink: ' + str(app))
     for path in app.rglob('*'):
         if path.is_symlink():
             raise ValueError('Unexpected symlink: ' + str(path))
+        name = path.name.casefold()
+        if path in expected or path in bridges or path in shell:
+            continue
+        # Never let support files hide a second worker, Git or project data.
+        if (name.startswith(('.', 'git-', 'overleaf_', 'test_overleaf', 'project_worker.', 'project_store.'))
+                or name in ('git', 'desktop.js', 'managed.js')
+                or (name.partition('.')[0] in ('credentials', 'token', 'password', 'secrets')
+                    and path not in (runtime/'python/lib/python3.14/token.py', runtime/'python/lib/python3.14/secrets.py'))
+                or not (path.is_dir() or path.is_file() and support_file(path, resources))):
+            raise ValueError('Unexpected bundle component: ' + str(path.relative_to(app)))
+    info = plistlib.loads((contents/'Info.plist').read_bytes())
+    if (info.get('CFBundleIdentifier') != 'io.github.tmartine68.InSituTeX'
+            or info.get('CFBundleExecutable') != 'In Situ TeX'
+            or 'InSituTeXRoot' in info or 'InSituTeXLocalBuild' in info):
+        raise ValueError('Expected a self-contained --release build')
+    binary = (contents/'MacOS'/info['CFBundleExecutable']).read_bytes()
+    # Swift can encode short literals such as --overleaf inline. Check the
+    # long menu identifiers and worker names, not shared panel help text.
+    required = ('Open from Overleaf…', 'overleaf.projects', 'overleaf_worker.py', 'project_worker.py')
+    forbidden = ('--pilot', '--simulate', '--test-overleaf', 'local.pagetex.overleaf-pilot',
+                 'local.pagetex.overleaf-demo', 'local.pagetex.overleaf-tests', 'local.pagetex.overleaf.live',
+                 'overleaf.interval.', 'overleaf.connection', 'Edit Simulated Collaborator',
+                 'synthetic-project-secret-')
+    if any(marker.encode() in binary for marker in forbidden):
+        raise ValueError('A development entry point is present in the release executable')
+    if any(marker.encode() not in binary for marker in required):
+        raise ValueError('Missing the manual Overleaf client in the release executable')
+    for path in expected | bridges:
+        if not path.is_file():
+            raise ValueError('Missing release file: ' + str(path.relative_to(app)))
+        if path in bridges:
+            source = ROOT/'macos'/path.name
+        elif path.is_relative_to(runtime/'engines'):
+            continue
+        else:
+            source = ROOT/path.relative_to(runtime)
+        if source.is_symlink() or path.read_bytes() != source.read_bytes():
+            raise ValueError('Source mismatch: ' + str(path.relative_to(app)))
+    server = (editor/'live.py').read_text()
+    if any(marker in server for marker in ('overleaf_', 'project_worker', 'project_store', 'managed.js')):
+        raise ValueError('The HTTP server must not expose native workers')
+    if '"--overleaf"' not in (editor/'overleaf_worker.py').read_text():
+        raise ValueError('Missing the manual Overleaf worker mode')
+
+def verify_and_sign(app, signer=None):
+    verify_local_editor(app)
+    machos = []
+    for path in app.rglob('*'):
         if not path.is_file():
             continue
         data = path.read_bytes()
@@ -118,9 +195,9 @@ def main():
     signer = signing.identity(args.identity) if args.identity is not None else None
     res = args.app/'Contents/Resources'
     runtime = res/'runtime'
-    if not (res/'desktop.js').is_file() or runtime.exists():
+    if not all((res/name).is_file() for name in BRIDGES) or runtime.exists():
         raise ValueError('Start with a freshly built --release app')
-    for name in EDITOR:
+    for name in EDITOR + WORKERS:
         relative = Path('experiments/incremental')/name
         copy(ROOT/relative, runtime/relative)
     copy(ROOT/'latex-word-prototype/sample.tex',runtime/'latex-word-prototype/sample.tex')

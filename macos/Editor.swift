@@ -20,7 +20,9 @@ final class Editor: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
     private var mayReopen = true
     private(set) var settings: SettingsController?
     private(set) var settingsItem: NSStatusItem?
-    private var activeTools: ResolvedTools?
+    private(set) var activeTools: ResolvedTools?
+    private(set) var project = LocalProject.selected()
+    lazy var overleaf = OverleafController(self)
     private var starting = true
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -56,7 +58,7 @@ final class Editor: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
     }
 
     @objc func showSettings() {
-        guard !starting, window.attachedSheet == nil else { return }
+        guard !starting, window.attachedSheet == nil, !overleaf.busy, NSApp.modalWindow == nil else { return }
         presentSettings()
     }
 
@@ -89,6 +91,11 @@ final class Editor: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
     }
 
     private func applyTools(_ tools: ResolvedTools) async throws {
+        #if INSITUTEX_BUNDLED && INSITUTEX_OVERLEAF
+        if project != nil && !tools.usesBundledEditor {
+            throw LaunchError("Return to the local editor before changing the editor folder or Python for local files.")
+        }
+        #endif
         if !ready {
             activeTools = try await ensureServer(tools, previous: activeTools)
             try showEditor()
@@ -110,16 +117,48 @@ final class Editor: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
         window.makeKeyAndOrderFront(nil)
     }
 
+    func switchProject(to next: LocalProject?) throws {
+        let old = project
+        project = next
+        do { try showEditor() }
+        catch { project = old; throw error }
+        LocalProject.remember(next)
+    }
+
     private func showEditor() throws {
+        #if INSITUTEX_BUNDLED && INSITUTEX_OVERLEAF
+        if project != nil && activeTools?.usesBundledEditor != true {
+            throw LaunchError("To reopen this Overleaf project, clear the editor folder and Python path in Settings.")
+        }
+        #endif
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         let path = Bundle.main.resourceURL!.appendingPathComponent("desktop.js")
-        let script = try String(contentsOf: path, encoding: .utf8)
+        var script = try String(contentsOf: path, encoding: .utf8)
+        if project != nil {
+            let local = Bundle.main.resourceURL!.appendingPathComponent("managed.js")
+            script += "\n" + (try String(contentsOf: local, encoding: .utf8))
+        }
         let controller = config.userContentController
         controller.addScriptMessageHandler(self, contentWorld: .page, name: "pageTeX")
         controller.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentEnd,
                                                forMainFrameOnly: true))
+        if let previous = web {
+            previous.configuration.userContentController.removeScriptMessageHandler(forName: "pageTeX")
+            previous.navigationDelegate = nil
+            previous.uiDelegate = nil
+            previous.stopLoading()
+            mayReopen = true
+            selectedFiles = []
+            selectedFolder = nil
+            ready = false
+            field = false
+            dialog = false
+            disabled = []
+            window.isDocumentEdited = false
+        }
         web = WKWebView(frame: window.contentView!.bounds, configuration: config)
+        overleaf.reset()
         web.uiDelegate = self
         web.navigationDelegate = self
         window.contentView = web
@@ -139,14 +178,28 @@ final class Editor: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard webView === web else { return }
         starting = false
         ready = true
+        if project?.linked == true { overleaf.refresh() }
         #if INSITUTEX_SMOKE
         guard !testing else { return }
         testing = true
         Task {
             do {
-                if verifyRelaunch {
+                #if INSITUTEX_OVERLEAF
+                guard CommandLine.arguments.contains("--test-overleaf-projects") else {
+                    throw LaunchError("Start the isolated Overleaf projects test.")
+                }
+                try await checkOverleafProjects(self)
+                #else
+                if CommandLine.arguments.contains("--test-automatic") {
+                    try await checkAutomatic(self)
+                } else if CommandLine.arguments.contains("--test-overleaf") {
+                    try await checkOverleaf(self)
+                } else if project != nil {
+                    try await checkManagedProject(webView)
+                } else if verifyRelaunch {
                     try await checkRelaunch(webView, window)
                     LastDocument.clearTestHistory()
                 } else {
@@ -154,6 +207,7 @@ final class Editor: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
                     try await checkSettings(self)
                     try await checkFilePanels(self)
                 }
+                #endif
                 exit(0)
             } catch {
                 failed(error)
@@ -199,7 +253,16 @@ final class Editor: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
     }
 
     private func canClose() -> Bool {
-        guard window.attachedSheet == nil, settings?.applying != true else { return false }
+        guard window.attachedSheet == nil, settings?.applying != true, NSApp.modalWindow == nil,
+              !overleaf.busy || overleaf.fetching else { return false }
+        if project != nil && ready && !closing {
+            guard !dialog else { NSSound.beep(); return false }
+            overleaf.leave { [self] in
+                closing = true
+                window.close()
+            }
+            return false
+        }
         guard window.isDocumentEdited || dialog else { return true }
         let alert = NSAlert()
         alert.messageText = "Discard changes to \(window.title)?"
@@ -212,6 +275,7 @@ final class Editor: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
     func windowShouldClose(_ sender: NSWindow) -> Bool { canClose() }
     func windowWillClose(_ notification: Notification) {
         closing = true
+        overleaf.shutdown()
         settings?.close()
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
@@ -221,7 +285,7 @@ final class Editor: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
 
     func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
                  initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
-        guard frame.isMainFrame, webView.url == editorURL else { return completionHandler(false) }
+        guard frame.isMainFrame, webView === web, webView.url == editorURL else { return completionHandler(false) }
         let opening = message.hasPrefix("Open")
         let alert = NSAlert()
         alert.messageText = opening ? "Open trusted LaTeX files?" : message
@@ -236,7 +300,7 @@ final class Editor: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
 
     func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
                  initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
-        guard frame.isMainFrame, webView.url == editorURL else { return completionHandler(nil) }
+        guard frame.isMainFrame, webView === web, webView.url == editorURL else { return completionHandler(nil) }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = parameters.allowsDirectories
         panel.canChooseFiles = !parameters.allowsDirectories
@@ -294,7 +358,36 @@ final class Editor: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
             showSettings()
             return replyHandler(true, nil)
         }
-        if request["reopen"] as? Bool == true && mayReopen {
+        if let operation = request["managed"] as? [String: Any] {
+            guard let project, let tools = activeTools,
+                  let action = operation["op"] as? String,
+                  ["open", "save", "render", "pdf", "archive"].contains(action),
+                  let encoded = try? JSONSerialization.data(withJSONObject: operation) else {
+                return replyHandler(nil, "Invalid local project request.")
+            }
+            Task {
+                do {
+                    let data = try await Task.detached { try project.run(encoded, tools: tools) }.value
+                    guard message.webView === self.web, self.project?.id == project.id else {
+                        return replyHandler(nil, "This project is no longer open.")
+                    }
+                    let result = try JSONSerialization.jsonObject(with: data)
+                    #if INSITUTEX_SMOKE
+                    if action == "save", operation["draft"] is String,
+                       CommandLine.arguments.contains("--interrupt-managed-save"),
+                       (result as? [String: Any])?["version"] != nil {
+                        // Force an unclean exit before the editor gets its save receipt.
+                        kill(getpid(), SIGKILL)
+                    }
+                    #endif
+                    replyHandler(result, nil)
+                } catch {
+                    replyHandler(nil, error.localizedDescription)
+                }
+            }
+            return
+        }
+        if request["reopen"] as? Bool == true && mayReopen && project == nil {
             mayReopen = false
             Task {
                 do {
@@ -312,9 +405,12 @@ final class Editor: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
             return replyHandler(nil, "Invalid editor request.")
         }
         if let hashes = request["remember"] as? [String: String] {
+            guard project == nil else { return replyHandler(nil, "Open local files in another window.") }
             defer { selectedFiles = []; selectedFolder = nil }
-            guard let last = LastDocument(root: name, hashes: hashes, selected: selectedFiles, folder: selectedFolder)
-            else { return replyHandler(nil, "Couldn’t remember this document for next time.") }
+            let root = request["projectRoot"] as? String ?? name
+            guard (root as NSString).lastPathComponent == name,
+                  let last = LastDocument(root: root, hashes: hashes, selected: selectedFiles, folder: selectedFolder)
+            else { return replyHandler(nil, "Check the selected project folder and use regular files without symbolic links.") }
             last.remember()
             return replyHandler(true, nil)
         }
@@ -325,6 +421,9 @@ final class Editor: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
             field = request["field"] as? Bool ?? false
             lineSpacing = request["spacing"] as? String ?? "original"
             disabled = Set(request["disabled"] as? [String] ?? [])
+            if project?.linked == true, let generation = request["localGeneration"] as? Int {
+                overleaf.saved(generation: generation, pending: request["localPending"] as? Bool == true)
+            }
             return replyHandler(true, nil)
         }
         // The page supplies suggested names and bytes only. The destination
@@ -342,8 +441,9 @@ final class Editor: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
             guard let url = urls?.first else { return replyHandler(false, nil) }
             do {
                 try data.write(to: url, options: .atomic)
-                if ext == "tex" || ext == "zip" {
-                    LastDocument(saved: url, suggested: name, data: data).remember()
+                if self.project == nil && (ext == "tex" || ext == "zip") {
+                    LastDocument(saved: url, suggested: name, data: data,
+                                 projectRoot: request["projectRoot"] as? String).remember()
                 }
                 replyHandler(true, nil)
             } catch {

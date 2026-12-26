@@ -9,6 +9,12 @@ installation of MacTeX. Get MacTeX from https://tug.org/mactex/.
 3. Launch In Situ TeX from Applications. Use Settings (Command-comma)
    to check the TeX tools and packages.
 
+Experimental manual Overleaf sync also needs Git from Apple's Command
+Line Tools or Xcode and an Overleaf project with Git access. Try a copy
+first. Sending changes can affect review comments and tracked changes.
+Use File > Open from Overleaf, then Overleaf > Sync Now to exchange edits.
+Local files can be edited without Git or an Overleaf account.
+
 Use only trusted documents. TeX can execute code. Keep backups and check
 the exported PDF before submitting a manuscript.
 

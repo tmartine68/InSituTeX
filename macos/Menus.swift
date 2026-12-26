@@ -32,6 +32,15 @@ extension Editor: NSMenuItemValidation {
         item(app, "Quit \(editorName)", "q", #selector(NSApplication.terminate(_:)))
         let file = menu("File")
         command(file, "Open…", "openTex", "o")
+        #if !INSITUTEX_BUNDLED || INSITUTEX_OVERLEAF
+        #if INSITUTEX_OVERLEAF
+        command(file, "Open from Overleaf…", "overleaf.open", "o", [.command, .option])
+        command(file, "Saved Overleaf Projects…", "overleaf.projects")
+        #else
+        command(file, "Open from Overleaf…", "overleaf.open")
+        #endif
+        command(file, "Return to Local Editor", "overleaf.return")
+        #endif
         command(file, "Save As…", "saveTex", "s")
         command(file, "Export PDF…", "savePdf", "e", [.command, .shift])
         file.addItem(.separator())
@@ -44,6 +53,11 @@ extension Editor: NSMenuItemValidation {
         command(edit, "Copy", "copy", "c")
         command(edit, "Paste", "paste", "v")
         command(edit, "Select All", "selectAll", "a")
+        edit.addItem(.separator())
+        command(edit, "Find…", "find", "f")
+        command(edit, "Find and Replace…", "findReplace", "f", [.command, .option])
+        command(edit, "Find Next", "findNext", "g")
+        command(edit, "Find Previous", "findPrevious", "g", [.command, .shift])
         edit.addItem(.separator())
         command(edit, "Styles…", "styles")
         command(edit, "Reference Library…", "library")
@@ -65,7 +79,39 @@ extension Editor: NSMenuItemValidation {
         view.addItem(.separator())
         command(view, "Zoom In", "plus", "=")
         command(view, "Zoom Out", "minus", "-")
-        command(view, "Fit to Width", "zoom", "0")
+        command(view, "Page Width", "zoom", "0")
+        #if !INSITUTEX_BUNDLED || INSITUTEX_OVERLEAF
+        let sync = menu("Overleaf")
+        command(sync, OverleafController.mode, "overleaf.status")
+        #if INSITUTEX_OVERLEAF
+        command(sync, "Open from Overleaf…", "overleaf.open")
+        command(sync, "Saved Overleaf Projects…", "overleaf.projects")
+        sync.addItem(.separator())
+        #endif
+        command(sync, "Sync Now", "overleaf.sync", "s", [.command, .option])
+        command(sync, "Review Changes…", "overleaf.review")
+        #if !INSITUTEX_OVERLEAF_PILOT && !INSITUTEX_OVERLEAF
+        let automatic = NSMenu(title: "Automatic Sync")
+        sync.addItem(withTitle: automatic.title, action: nil, keyEquivalent: "").submenu = automatic
+        command(automatic, "Off", "overleaf.interval.0")
+        for minutes in OverleafSchedule.minutes {
+            command(automatic, "Every \(minutes) Minutes", "overleaf.interval.\(minutes)")
+        }
+        command(sync, "Automatic Sync Off", "overleaf.next")
+        #endif
+        command(sync, "Pause Sync", "overleaf.pause")
+        sync.addItem(.separator())
+        #if !INSITUTEX_OVERLEAF_PILOT && !INSITUTEX_OVERLEAF
+        command(sync, "Edit Simulated Collaborator’s Copy…", "overleaf.peer")
+        command(sync, "Simulate Going Offline", "overleaf.connection")
+        sync.addItem(.separator())
+        #endif
+        #if INSITUTEX_SMOKE || INSITUTEX_OVERLEAF_PILOT || INSITUTEX_OVERLEAF
+        command(sync, "Replace Token…", "overleaf.replace")
+        command(sync, "Forget Saved Token…", "overleaf.forget")
+        #endif
+        command(sync, "Disconnect…", "overleaf.disconnect")
+        #endif
         let windows = menu("Window")
         item(windows, "Minimize", "m", #selector(NSWindow.performMiniaturize(_:)))
         item(windows, "Zoom", "", #selector(NSWindow.performZoom(_:)))
@@ -101,7 +147,7 @@ extension Editor: NSMenuItemValidation {
     // Let native panels and WebKit text fields keep their own selection,
     // clipboard and undo stack. Page edits use the source transaction history.
     private func useResponder(_ id: String) -> Bool {
-        (field || window.attachedSheet != nil || settings?.window?.isKeyWindow == true ||
+        (field || NSApp.modalWindow != nil || window.attachedSheet != nil || settings?.window?.isKeyWindow == true ||
             settings?.window?.attachedSheet != nil) &&
             ["copy","cut","paste","selectAll","undo","redo"].contains(id)
     }
@@ -110,10 +156,15 @@ extension Editor: NSMenuItemValidation {
         guard let id = item.representedObject as? String else { return true }
         let spacing = id.hasPrefix("spacing:")
         if spacing { item.state = id == "spacing:\(lineSpacing)" ? .on : .off }
+        if id == "saveTex" { item.title = project == nil ? "Save As…" : "Save a Copy…" }
         guard settings?.applying != true else { return false }
         if useResponder(id) { return true }
-        guard ready, settings?.window?.isKeyWindow != true, settings?.window?.attachedSheet == nil,
+        guard ready, NSApp.modalWindow == nil, settings?.window?.isKeyWindow != true, settings?.window?.attachedSheet == nil,
               window.attachedSheet == nil, id != "selectAll" else { return false }
+        if id.hasPrefix("overleaf.") {
+            return !dialog && settings == nil && overleaf.validate(item, String(id.dropFirst(9)))
+        }
+        if overleaf.locked { return false }
         return !dialog && !disabled.contains(spacing ? "spacing" : id)
     }
 
@@ -121,6 +172,10 @@ extension Editor: NSMenuItemValidation {
         guard let id = item.representedObject as? String, validateMenuItem(item) else { return }
         if useResponder(id) {
             NSApp.sendAction(Selector(id + ":"), to: nil, from: item)
+            return
+        }
+        if id.hasPrefix("overleaf.") {
+            overleaf.perform(String(id.dropFirst(9)))
             return
         }
         // Only a user-initiated Paste command can send text from the pasteboard.

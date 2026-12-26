@@ -9,7 +9,7 @@
      return true;
 
    int need = send(page_count, ui->eng) <= ui->page;
-@@ -917,33 +917,71 @@
+@@ -917,33 +917,87 @@
    return (rgb[0] << 16) | (rgb[1] << 8) | (rgb[2]);
  }
 
@@ -37,7 +37,9 @@
      fz_md5_pixmap(ps->ctx, pix, digest);
 -    if (getenv("PAGETEX_GEOMETRY")) {
 +    if (dir || getenv("PAGETEX_GEOMETRY")) {
-       fz_stext_page *text = fz_new_stext_page_from_display_list(ps->ctx, dl, NULL);
+-      fz_stext_page *text = fz_new_stext_page_from_display_list(ps->ctx, dl, NULL);
++      fz_stext_options opts = {.flags = FZ_STEXT_PRESERVE_LIGATURES};
++      fz_stext_page *text = fz_new_stext_page_from_display_list(ps->ctx, dl, dir ? &opts : NULL);
 -      printf("[\"geometry\",%d,[", ui->page);
 +      printf("[\"geometry\",%d,[", page);
        int count = 0;
@@ -53,6 +55,21 @@
 +                printf("%s[%d,%.4f,%.4f]", count++ ? "," : "", c->c, c->origin.x, c->origin.y);
 +            }
        puts("]]");
++      /* Report read-only Unicode lines in precisely the same character
++         order as geometry. Keep the existing edit protocol unchanged. */
++      if (dir) {
++        printf("[\"search\",%d,[", page);
++        int lines = 0;
++        for (fz_stext_block *b = text->first_block; b; b = b->next)
++          if (b->type == FZ_STEXT_BLOCK_TEXT)
++            for (fz_stext_line *l = b->u.t.first_line; l; l = l->next) {
++              printf("%s[", lines++ ? "," : "");
++              for (fz_stext_char *c = l->first_char; c; c = c->next)
++                printf("%s%d", c == l->first_char ? "" : ",", c->c);
++              putchar(']');
++            }
++        puts("]]");
++      }
        fz_drop_stext_page(ps->ctx, text);
      }
      fz_drop_pixmap(ps->ctx, pix);
@@ -93,7 +110,7 @@
        int count = 0;
        for (int pos = first; pos < last;) {
          unsigned char *start = sync->data + pos;
-@@ -955,11 +993,48 @@
+@@ -955,11 +1009,48 @@
        }
        puts("]]");
      }
@@ -143,7 +160,7 @@
    fz_drop_display_list(ps->ctx, dl);
    schedule_event(RENDER_EVENT);
  }
-@@ -1039,6 +1114,7 @@
+@@ -1039,6 +1130,7 @@
 
      case EDIT_CHANGE:
        interpret_change(ps, ui, &cmd.change);
@@ -151,7 +168,7 @@
        break;
 
      case EDIT_THEME:
-@@ -1155,6 +1231,7 @@
+@@ -1155,6 +1247,7 @@
        break;
 
      case EDIT_RESUME:
@@ -159,7 +176,7 @@
        ps->paused = false;
        fprintf(stderr, "[command] resume: engine stepping enabled\n");
        // Spawn the worker if -stream started paused (no-op otherwise)
-@@ -1387,5 +1464,6 @@
+@@ -1387,5 +1480,6 @@
        int before_page_count = send(page_count, ui->eng);
        bool advance = !ps->paused && advance_engine(ps->ctx, ui);
        send(finish_convergence, ui->eng, ps->ctx);

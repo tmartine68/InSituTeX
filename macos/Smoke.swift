@@ -1,6 +1,46 @@
 #if INSITUTEX_SMOKE
 import WebKit
 
+// An isolated test launch either interrupts a managed save before its reply,
+// or checks the same project's applied source, active chapter and draft.
+@MainActor func checkManagedProject(_ web: WKWebView) async throws {
+    let interrupt = CommandLine.arguments.contains("--interrupt-managed-save")
+    for _ in 0..<600 {
+        if try await web.evaluateJavaScript("document.body.dataset.state==='ready' && !!window.localProject") as? Bool == true {
+            if interrupt {
+                _ = try await web.evaluateJavaScript(#"""
+                    activateFile('chapters/a.tex');
+                    $('spacing').value='2';
+                    $('spacing').dispatchEvent(new Event('change'));
+                    panel(true);
+                    input.value=doc.source.replace('Applied chapter', 'Unapplied draft');
+                    input.dispatchEvent(new Event('input'));
+                    true
+                    """#)
+                try await Task.sleep(nanoseconds: 12_000_000_000)
+                throw LaunchError("Managed test save did not reach the interruption point.")
+            }
+            let ok = try await web.evaluateJavaScript(#"""
+                doc.name==='chapters/a.tex' && doc.source.includes('Applied chapter') &&
+                doc.project.files['appendix/a.tex'].includes('Untouched appendix') &&
+                doc.project.files[doc.project.root].includes('\\doublespacing') &&
+                $('spacing').value==='2' && draft() && input.value.includes('Unapplied draft') &&
+                pages.querySelector('.comment[data-file="chapters/a.tex"]')!==null &&
+                !window.localProject.dirty()
+                """#)
+            guard ok as? Bool == true else { throw LaunchError("Managed project failed recovery checks.") }
+            print("Passed managed project recovery with selected chapter, note, spacing and unapplied draft.")
+            return
+        }
+        if try await web.evaluateJavaScript("document.body.dataset.state==='error'") as? Bool == true {
+            let problem = try await web.evaluateJavaScript("document.getElementById('notice').textContent")
+            throw LaunchError("Managed test project failed: \(problem)")
+        }
+        try await Task.sleep(nanoseconds: 100_000_000)
+    }
+    throw LaunchError("Timed out waiting for the managed project.")
+}
+
 // Run only in the test build, on the initial sample in a new window.
 @MainActor func runSmoke(_ web: WKWebView, _ window: NSWindow) async throws {
     func failure(_ reason: String) -> NSError {

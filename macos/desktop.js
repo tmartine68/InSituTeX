@@ -7,48 +7,73 @@
   let previous;
   function update() {
     const state = {
-      name: !revision && !sample ? 'In Situ TeX' : doc.project?.root ?? doc.name,
-      edited: saved !== (doc.project?.files ?? doc.source) || draft(),
+      name: !revision && !sample ? 'In Situ TeX' : (doc.project?.root ?? doc.name).split('/').at(-1),
+      edited: window.localProject ? window.localProject.dirty() :
+        saved !== (doc.project?.files ?? doc.source) || draft(),
       dialog: !!document.querySelector('dialog[open]'),
       field: !!document.activeElement?.matches('textarea,input,[contenteditable=true]'),
       spacing: $('spacing')?.value ?? 'original',
-      disabled: ['saveTex','savePdf','undo','redo','spacing'].filter(id => !$(id) || $(id).disabled)
+      localGeneration: window.localProject?.generation?.() ?? null,
+      localPending: window.localProject?.pending?.() ?? false,
+      disabled: ['openTex','saveTex','savePdf','undo','redo','spacing'].filter(id => !$(id) || $(id).disabled)
     };
+    if (!window.documentFind) state.disabled.push('find','findNext','findPrevious');
+    if (!window.documentFind?.openReplace) state.disabled.push('findReplace');
     const key = JSON.stringify(state);
     if (key === previous) return;
     previous = key;
     bridge.postMessage(state);
   }
 
-  async function save(blob, name) {
+  async function save(blob, name, projectRoot) {
     const bytes = new Uint8Array(await blob.arrayBuffer());
-    return bridge.postMessage({name, data: encodeAsset(bytes)});
+    return bridge.postMessage({name, data:encodeAsset(bytes), ...(projectRoot && {projectRoot})});
   }
 
-  function remember(name, hashes) {
-    return bridge.postMessage({name, remember: hashes});
+  function remember(projectRoot, hashes) {
+    return bridge.postMessage({name:projectRoot.split('/').at(-1), projectRoot, remember:hashes});
+  }
+
+  // Some File implementations sanitize slashes in the constructor. Keep the
+  // project path as separate metadata, never as a request for a host path.
+  function projectFile(bytes, projectPath) {
+    return Object.assign(new File([bytes],projectPath.split('/').at(-1)),{projectPath});
   }
 
   // Only for byte-verified archives created by project.py's ZipFile.writestr.
-  // In Situ TeX writes flat, uncompressed entries with sizes in the local headers.
-  // Do not extract paths or try to handle third-party or modified archives.
+  // Require one complete directory and matching uncompressed local entries.
+  // Never extract paths or try to handle third-party or modified archives.
   function savedProject(bytes) {
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
-    const files = [], decoder = new TextDecoder('utf-8', {fatal:true});
-    let offset = 0;
-    while (view.getUint32(offset, true) === 0x04034b50) {
-      const flags = view.getUint16(offset + 6, true);
-      const method = view.getUint16(offset + 8, true);
-      const size = view.getUint32(offset + 18, true);
-      const nameEnd = offset + 30 + view.getUint16(offset + 26, true);
-      const start = nameEnd + view.getUint16(offset + 28, true);
-      if (flags & ~0x800 || method || size !== view.getUint32(offset + 22, true) ||
-          start + size > bytes.length) throw Error('Unsupported saved ZIP format.');
-      const name = decoder.decode(bytes.subarray(offset + 30, nameEnd));
-      files.push(new File([bytes.subarray(start, start + size)], name));
-      offset = start + size;
+    const u16=at=>view.getUint16(at,true),u32=at=>view.getUint32(at,true);
+    const files=[], decoder=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
+    const end=bytes.length-22;
+    if (end<0 || u32(end)!==0x06054b50 || u32(end+4) || u16(end+20) ||
+        !u16(end+10) || u16(end+8)!==u16(end+10) || u32(end+12)+u32(end+16)!==end)
+      throw Error('Incomplete saved ZIP.');
+    const directory=u32(end+16);
+    let offset=0, entry=directory;
+    for (let i=0;i<u16(end+10);i++) {
+      if (entry+46>end || u32(entry)!==0x02014b50 || u32(entry+42)!==offset ||
+          offset+30>directory || u32(offset)!==0x04034b50)
+        throw Error('Invalid saved ZIP directory.');
+      const flags=u16(entry+8), size=u32(entry+20), length=u16(entry+28);
+      const type=u16(entry+40)&0xf000, start=offset+30+length;
+      if ((flags & ~0x800) || u16(entry+10) || u32(entry+24)!==size ||
+          !length || entry+46+length>end || u32(entry+30) || u16(entry+34) ||
+          (type && type!==0x8000) || u16(offset+6)!==flags || u16(offset+8) ||
+          u32(offset+14)!==u32(entry+16) || u32(offset+18)!==size || u32(offset+22)!==size ||
+          u16(offset+26)!==length || u16(offset+28) || start+size>directory)
+        throw Error('Unsupported saved ZIP entry.');
+      const name=decoder.decode(bytes.subarray(offset+30,start));
+      if (name!==decoder.decode(bytes.subarray(entry+46,entry+46+length)))
+        throw Error('Mismatched filenames in saved ZIP.');
+      files.push(projectFile(bytes.subarray(start,start+size),name));
+      entry+=46+length;
+      offset=start+size;
     }
-    if (view.getUint32(offset, true) !== 0x02014b50) throw Error('Incomplete saved ZIP.');
+    if (entry!==end || offset!==directory) throw Error('Incomplete saved ZIP.');
+    validateProjectPaths(files.map(file=>file.projectPath));
     return files;
   }
 
@@ -57,14 +82,14 @@
     if (!last) return;
     const decode = data => Uint8Array.from(atob(data), c => c.charCodeAt(0));
     const files = last.archive ? savedProject(decode(Object.values(last.files)[0])) :
-      Object.entries(last.files).map(([name,data]) => new File([decode(data)], name));
-    const main = files.find(file => file.name === last.root);
+      Object.entries(last.files).map(([name,data]) => projectFile(decode(data), name));
+    const main = files.find(file => file.projectPath === last.root);
     if (!main) throw Error('Missing main LaTeX file.');
     return {main, files, archive:last.archive};
   }
 
   function command(id, pasteText) {
-    if (document.querySelector('dialog[open]')) return;
+    if (document.body.inert || document.querySelector('dialog[open]')) return;
     if (id === 'copy' || id === 'cut') {
       writeSelection(id === 'cut');
     } else if (id === 'paste') {
@@ -72,8 +97,15 @@
         focusPage();
         dispatchKey({text: pasteText});
       }
-    } else if (id.startsWith('spacing:')) {
-      const picker = $('spacing'), value = id.slice('spacing:'.length);
+    } else if (id === 'find') {
+      window.documentFind?.open();
+    } else if (id === 'findReplace') {
+      window.documentFind?.openReplace?.();
+    } else if (id === 'findNext' || id === 'findPrevious') {
+      window.documentFind?.step(id === 'findNext' ? 1 : -1);
+    } else if (id === 'zoom' || id.startsWith('spacing:')) {
+      const picker = id === 'zoom' ? $('zoom') : $('spacing');
+      const value = id === 'zoom' ? 'width' : id.slice('spacing:'.length);
       if (!picker || picker.disabled || picker.value === value ||
           !Array.from(picker.options).some(option => option.value === value)) return;
       picker.value = value;

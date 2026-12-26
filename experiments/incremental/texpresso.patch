@@ -1,3 +1,29 @@
+--- a/src/dvi/dvi_prim.c
++++ b/src/dvi/dvi_prim.c
+@@ -347,10 +347,22 @@
+       fz_text *text = get_text(ctx, dc);
++      const char *search = getenv("PAGETEX_DIR");
+       for (int i = 0; i < num_glyphs; ++i)
+       {
+         int32_t h = sh + dx[i].value;
+         int32_t v = dy ? sv + dy[i].value : sv;
+         fz_matrix ctm =
+             fz_pre_scale(fz_pre_translate(st->gs.ctm, h * ds, -v * ds), fs, fs);
+-        fz_show_glyph(ctx, text, font, ctm, glyphs[i], 0, 0, 0, FZ_BIDI_LTR,
++        /* XDV can carry only glyph IDs. Read named glyphs for Find without
++           changing the painted glyph or granting it a source location. */
++        int unicode = 0;
++        if (search) {
++          char name[128] = {0};
++          fz_get_glyph_name(ctx, font, glyphs[i], name, sizeof name);
++          unicode = fz_unicode_from_glyph_name_strict(name);
++          static const char *ligatures[] = {"f_f", "f_i", "f_l", "f_f_i", "f_f_l"};
++          for (int j = 0; !unicode && j < 5; ++j)
++            if (!strcmp(name, ligatures[j])) unicode = 0xfb00 + j;
++        }
++        fz_show_glyph(ctx, text, font, ctm, glyphs[i], unicode, 0, 0, FZ_BIDI_LTR,
+                       FZ_LANG_UNSET);
+       }
 --- a/src/engine/engine/xetex-xetexd.h
 +++ b/src/engine/engine/xetex-xetexd.h
 @@ -349,6 +349,7 @@

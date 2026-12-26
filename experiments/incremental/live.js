@@ -3,26 +3,30 @@ const $ = id => document.getElementById(id);
 const canvas = $('canvas'), pages = $('pages'), input = $('source');
 const undoStack = [], redoStack = [];
 let doc = {source:'', name:'sample.tex', cursor:null}, sample, saved='';
-let revision = 0, rendered = -1, inFlight = false, zoom = null, exporting = false;
-let positions = new Map(), filePositions = new Map(), timer, typingTimer;
+let revision = 0, rendered = -1, inFlight = false, exporting = false;
+let positions = new Map(), filePositions = new Map(), ends = new Map(), timer, typingTimer;
 // Each verified glyph contributes two edges. A shared edge is only one stop.
 let lines=[], stops=[], byOffset=new Map(), preferredX=null;
 const pendingKeys=[];
 const hint = $('hint').textContent;
 const scrollLink=createScrollLink();
+const literalNotice='Inserted as text and escaped in the LaTeX source. Use Equation for math.';
+const missingText='The page typing tools did not load. Save your work and reopen In Situ TeX.';
 // Standalone objects like tables and comments need the project mapping pass.
 // Keep the save format and the undo history as a single .tex file.
 function usesProjectEngine(source=doc.source,project=doc.project) {
   return !!project || /\\begin\s*\{(?:thebibliography|tabular\*?)\}/.test(source) ||
     ((source.includes('\\todo') || source.includes('todonotes')) &&
      /\\todo(?![a-zA-Z@])|\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\]\s*)?\{[^{}]*\btodonotes\b/.test(citationCode(source))) ||
-    (source.includes('\\caption') && /\\begin\s*\{(?:figure|table)\*?\}/.test(source));
+    (source.includes('\\caption') && /\\begin\s*\{(?:figure|table)\*?\}/.test(source)) ||
+    (typeof pageText!=='undefined' && pageText.needsMapping(source));
 }
 function pageHint() {
   return usesProjectEngine()?'Double-click a comment, figure, cell, caption, citation or equation to edit it.':hint;
 }
 function notice(text, permanent=false) {
   clearTimeout(timer);
+  $('notice').classList.toggle('transient',!permanent);
   $('notice').hidden = !text;
   $('notice').textContent = text;
   if (!permanent) timer = setTimeout(() => $('notice').hidden=true, 3400);
@@ -45,6 +49,10 @@ function controls() {
   $('spacing').disabled = !doc.source || exporting || draft() || document.body.dataset.state==='busy';
   $('saveTex').disabled = (!sample && !revision) || draft();
   $('reset').disabled = !sample;
+  if (window.localProject) {
+    $('reset').disabled=$('openTex').disabled=true;
+    window.localProject.observe();
+  }
   const project=doc.project;
   $('filename').textContent=(project?.root??doc.name)+(saved===(project?.files??doc.source)?'':' •');
   $('saveLabel').textContent=project?'Save ZIP':'Save .tex';
@@ -61,6 +69,7 @@ function controls() {
   window.pageTeXDesktop?.update();
 }
 function status(state,text) {
+  if (state==='busy') window.documentFind?.dismiss();
   if (document.body.dataset.state!==state) document.body.dataset.state=state;
   $('status').title='';
   $('status').textContent=text;
@@ -75,7 +84,8 @@ function edit(next, stack=undoStack, prepared, reflow) {
   doc=next;
   revision++;
   input.value=doc.source;
-  notice('');
+  // Keep the short explanation readable while the rest of a word is typed.
+  if ($('notice').textContent!==literalNotice) notice('');
   status('busy','Typesetting…');
   clearTimeout(typingTimer);
   // A project render runs three XeLaTeX passes. Coalesce a typing burst
@@ -120,6 +130,8 @@ $('spacing').onchange=()=>{
   }
 };
 function post(url,source,revision,previous,project=doc.project) {
+  if (window.localProject)
+    return window.localProject.post(url,source,revision,previous,project,doc.name);
   if (!project && usesProjectEngine(source,project))
     project={root:doc.name,files:{[doc.name]:source}};
   // unpack() takes the active file from source. Avoid sending a large
@@ -142,6 +154,7 @@ async function typeset(source,r,project=doc.project) {
     if (!p.hits) {
       if (!old?.mapping || p.mapping!==old.mapping) throw Error('Missing page map. Apply the source again.');
       p.hits=old.hits;
+      p.search=old.search;
       p.equations=old.equations;
       p.citations=old.citations;
       p.captions=old.captions;
@@ -168,11 +181,12 @@ async function render(prepared,reflow) {
   try {
     const {data,images}=prepared??await typeset(source,r);
     if (r!==revision) return;
+    window.localProject?.include(data.extra);
     clearFeedback();
-    const readingPosition=reflow && scrollLink.readingPosition();
-    if (readingPosition && readingPosition.name===reflow.root)
+    const readingPosition=reflow?.merged?reflow.point:reflow && scrollLink.readingPosition();
+    if (readingPosition && !reflow.merged && readingPosition.name===reflow.root)
       readingPosition.offset=reflow.map(readingPosition.offset);
-    draw(data.pages,images,!prepared,!reflow);
+    draw(data.pages,images,!prepared && !reflow?.merged,!reflow);
     pageLayout={data,images};
     rendered=r;
     pages.dataset.revision=r;
@@ -264,14 +278,15 @@ function draw(data,images,placeDefaultCaret,revealCaret) {
         page.append(el);
       }
     }
-    for (const [offset,x,y,right,bottom,file,body] of p.hits) {
+    for (const [offset,x,y,right,bottom,file,body,end=offset+1] of p.hits) {
       const el=document.createElement('span');
       el.className='hit';
       el.dataset.offset=offset;
+      if (end!==offset+1) el.dataset.end=end;
       place(el,p,x,y,right-x,bottom-y);
       if (file) el.dataset.file=file;
       const name=file??doc.name;
-      const g={p,page,x,y,right,bottom,body};
+      const g={p,page,x,y,right,bottom,body,end};
       register(offset,g,name);
       page.entries.push([offset,g,name]);
       page.append(el);
@@ -313,7 +328,7 @@ function linkTrailingTable(data) {
   const open=source.lastIndexOf('\\begin{table}',caption[0]);
   if (open<0 || !/\\end\{table\}\s*$/.test(source.slice(caption[5]))) return;
   const at=source.slice(0,open).trimEnd().length;
-  const g=filePositions.get(name)?.get(at-1);
+  const g=pages.children[i].entries.find(([,item,file])=>file===name && item.end===at)?.[1];
   if (!g?.body || g.page!==pages.children[i] || !/[\r\n]/.test(source.slice(at,open))) return;
   const button=document.createElement('button');
   button.className='continueBody';
@@ -340,11 +355,15 @@ function linkTrailingTable(data) {
 function indexLines() {
   // Offsets, selections and queued navigation belong to exactly one file.
   positions=filePositions.get(doc.name)??new Map();
-  lines=[];
-  stops=[];
-  byOffset=new Map();
+  ({ends,lines,stops,byOffset}=lineIndex(positions));
+}
+// Bulk edits also validate ranges in other files without changing the
+// active chapter, selection, scroll position or saved project state.
+function lineIndex(positions) {
+  const ends=new Map(), lines=[], stops=[], byOffset=new Map();
   const groups=new Map();
   for (const [offset,g] of positions) {
+    ends.set(g.end,offset);
     if (!groups.has(g.page)) groups.set(g.page,[]);
     groups.get(g.page).push({...g,offset,mid:(g.y+g.bottom)/2});
   }
@@ -362,7 +381,7 @@ function indexLines() {
     const edges=new Map();
     for (const g of row.glyphs.sort((a,b)=>a.x-b.x)) {
       edges.set(g.offset,{offset:g.offset,g,x:g.x});
-      edges.set(g.offset+1,{offset:g.offset+1,g,x:g.right});
+      edges.set(g.end,{offset:g.end,g,x:g.right});
     }
     for (const edge of [...edges.values()].sort((a,b)=>a.x-b.x)) {
       const stop={...edge,line,index:stops.length,ratio:edge.x/edge.g.p.width};
@@ -371,6 +390,7 @@ function indexLines() {
       byOffset.set(stop.offset,stop);
     }
   }
+  return {ends,lines,stops,byOffset};
 }
 
 function currentStop() {
@@ -402,12 +422,13 @@ function move(key,extend=false) {
   paint(true);
 }
 
-// Cross only plain spaces between verified characters on a single source line.
+// Stay inside verified whole glyphs (including complete TeX escapes) and
+// plain spaces. No caret or deletion can land midway through a command.
 function anchor(offset) {
   const s=doc.source;
   let start=offset,end=offset;
-  while (start>0 && (positions.has(start-1) || s[start-1]===' ')) start--;
-  while (end<s.length && (positions.has(end) || s[end]===' ')) end++;
+  while (start>0 && (ends.has(start) || s[start-1]===' ')) start=ends.get(start)??start-1;
+  while (end<s.length && (positions.has(end) || s[end]===' ')) end=positions.get(end)?.end??end+1;
   if (start===end || !s.slice(start,end).trim()) return null;
   return {offset,start,end};
 }
@@ -456,14 +477,15 @@ function clearSelection() {
 }
 // Either direction may create a page selection. Only allow replacement
 // between verified edges, across ordered glyphs and ordinary whitespace.
-function editableRange(a,b) {
-  if (!byOffset.has(a) || !byOffset.has(b)) return false;
+function editableRange(a,b,source=doc.source,glyphs=positions,edges=byOffset) {
+  if (!edges.has(a) || !edges.has(b)) return false;
   let previous=-1;
-  for (let i=a;i<b;i++) {
-    if (' \r\n'.includes(doc.source[i])) continue;
-    const edge=byOffset.get(i);
-    if (!positions.has(i) || !edge || edge.index<=previous) return false;
+  for (let i=a;i<b;) {
+    if (' \r\n'.includes(source[i])) { i++; continue; }
+    const edge=edges.get(i),g=glyphs.get(i);
+    if (!g || g.end>b || !edge || edge.index<=previous) return false;
     previous=edge.index;
+    i=g.end;
   }
   return true;
 }
@@ -544,38 +566,66 @@ function pageClickPosition(e) {
   if (target.matches('.hit')) {
     const rect=target.getBoundingClientRect();
     const after=e.clientX>rect.left+rect.width/2;
-    return {name:target.dataset.file,offset:Number(target.dataset.offset)+Number(after)};
+    const start=Number(target.dataset.offset);
+    return {name:target.dataset.file,offset:after?Number(target.dataset.end??start+1):start};
   }
-  if (!target.matches('.page')) return;
-  // A typeset space has no ink. Accept the gap only when its two letters
-  // enclose exactly one source space on the same printed line.
+  if (!target.matches('.page') || !target.entries.length) return;
+  const p=target.entries[0][1].p;
   const rect=target.getBoundingClientRect();
-  let gap,tail;
-  for (const [i,left,name] of target.entries) {
-    const {width,height}=left.p;
-    const y=(e.clientY-rect.top)*height/rect.height;
-    if (y<left.y || y>left.bottom) continue;
-    const x=(e.clientX-rect.left)*width/rect.width;
+  const x=(e.clientX-rect.left)*p.width/rect.width;
+  const y=(e.clientY-rect.top)*p.height/rect.height;
+  const objects=[p.equations,p.citations,p.captions,p.cells,p.figures,p.comments];
+  // Allow a narrow strip above and below the glyph boxes. Never choose
+  // between competing rows or jump across a separately editable object.
+  function near(g) {
+    const pad=Math.min(2,(g.bottom-g.y)*.2);
+    return y>=g.y-pad && y<=g.bottom+pad;
+  }
+  const space=/[ \t]*(?:\r\n?|\n)?[ \t]*/y;
+  let point,tail;
+  for (const [start,left,name] of target.entries) {
+    if (!near(left) || x<left.x) continue;
+    if (x<left.right) {
+      if (point) return;
+      point={name,offset:x>(left.x+left.right)/2?left.end:start,g:left};
+      continue;
+    }
+    const h=left.bottom-left.y;
+    if (x-left.right>3*h) continue;
     const source=doc.project?.files[name]??doc.source;
     // The last period is often only three screen pixels wide. Give the
     // final verified body glyph some room on its right, never a field,
     // an interior gap, or a position across more LaTeX on this line.
-    if (left.body && x>=left.right && x-left.right<=3*(left.bottom-left.y) &&
-        /^[ \t]*(?:[\r\n]|$)/.test(source.slice(i+1))) {
+    if (left.body && y>=left.y && y<=left.bottom &&
+        /^[ \t]*(?:[\r\n]|$)/.test(source.slice(left.end))) {
       if (tail) return;
-      tail={name,offset:i+1,g:left};
+      tail={name,offset:left.end,g:left};
     }
-    if (source[i+1]!==' ') continue;
-    const right=filePositions.get(name).get(i+2);
-    if (!right || right.page!==target || y<right.y || y>right.bottom) continue;
-    if (x<left.right || x>right.x || right.x-left.right>left.bottom-left.y) continue;
-    if (gap) return;
-    gap={name,offset:x<(left.right+right.x)/2?i+1:i+2};
+    // TeX collapses tabs, spaces and one physical line ending. Use only
+    // the two verified edges, never an offset inside the whitespace.
+    space.lastIndex=left.end;
+    space.test(source);
+    const at=space.lastIndex, right=filePositions.get(name).get(at);
+    if (!right || right.page!==target || right.body!==left.body || !near(right)) continue;
+    const height=Math.min(h,right.bottom-right.y);
+    if (Math.abs((left.y+left.bottom-right.y-right.bottom)/2)>.35*height) continue;
+    if (right.x-left.right>height*(at===left.end ? .2 : 1)) continue;
+    if (tail?.g===left) tail=null; // The source newline printed as an interior space.
+    if (x>=right.x) continue;
+    if (point) return;
+    point=x<(left.right+right.x)/2 ? {name,offset:left.end,g:left} : {name,offset:at,g:right};
   }
-  if (gap || !tail) return gap;
+  if (point) {
+    if (tail) return;
+    const {g}=point;
+    if (objects.some(boxes=>boxes?.some(([,a,b,c,d])=>
+        a<=x && x<=c && b<=Math.max(y,g.bottom) && d>=Math.min(y,g.y)))) return;
+    return point;
+  }
+  if (!tail) return;
   const g=tail.g, mid=(g.y+g.bottom)/2;
   if (target.entries.some(([,other])=>other.right>g.right && other.y<=mid && other.bottom>=mid)) return;
-  for (const boxes of [g.p.equations,g.p.citations,g.p.captions,g.p.cells,g.p.figures,g.p.comments]) {
+  for (const boxes of objects) {
     if (boxes?.some(([,,y,right,bottom])=>right>g.right && y<=mid && bottom>=mid)) return;
   }
   return tail;
@@ -586,8 +636,19 @@ canvas.addEventListener('pointerdown',e=>{
   if (draft()) { e.preventDefault(); input.focus(); notice('Apply or close the source draft first.'); return; }
   // WebKit can select the entire page image on a drag starting in white
   // space. Keep native selection in the source editor and out of the paper.
-  if (e.target.closest('.page')) e.preventDefault();
-  if (rendered!==revision) return;
+  const paper=e.target.closest('.page');
+  if (paper) {
+    e.preventDefault();
+    // Preventing the native click also prevents the source editor from
+    // losing focus. Don't type at its old selection if this click misses.
+    if (document.activeElement===input) input.blur();
+  }
+  if (rendered!==revision) {
+    if (paper && document.activeElement===canvas) canvas.blur();
+    if (paper && document.body.dataset.state==='busy')
+      notice('Still typesetting. Click again when the page is ready.');
+    return;
+  }
   clearSelection();
   preferredX=null;
   const point=pageClickPosition(e);
@@ -595,7 +656,7 @@ canvas.addEventListener('pointerdown',e=>{
     doc.cursor=null;
     paint();
     if (e.target.matches('.equation,.citation,.caption,.cell,.figure,.comment')) $('hint').textContent=e.target.title;
-    else if (e.target.closest('.page')) $('hint').textContent=doc.project?pageHint():'Click highlighted prose or edit in LaTeX source.';
+    else if (paper) $('hint').textContent='No insertion point here. Use “Show editable text” or edit in LaTeX source.';
     return;
   }
   e.preventDefault();
@@ -605,7 +666,7 @@ canvas.addEventListener('pointerdown',e=>{
   canvas.focus({preventScroll:true});
   doc.cursor=anchor(offset);
   paint();
-  drag={id:e.pointerId,from:offset,x:e.clientX,y:e.clientY};
+  drag={id:e.pointerId,from:offset,x:e.clientX,y:e.clientY,buttonSeen:!!(e.buttons&1)};
   canvas.setPointerCapture(e.pointerId);
 });
 canvas.addEventListener('dblclick',e=>{
@@ -649,7 +710,7 @@ canvas.addEventListener('dblclick',e=>{
   const target=document.elementFromPoint(e.clientX,e.clientY)?.closest('.hit');
   if (!target) return;
   const i=Number(target.dataset.offset);
-  let a=i,b=i+1;
+  let a=i,b=positions.get(i).end;
   if (/[a-z0-9]/i.test(doc.source[i])) {
     while (positions.has(a-1) && /[a-z0-9]/i.test(doc.source[a-1])) a--;
     while (positions.has(b) && /[a-z0-9]/i.test(doc.source[b])) b++;
@@ -661,7 +722,12 @@ function trackPageDrag(e) {
   if (Math.hypot(e.clientX-drag.x,e.clientY-drag.y)>2 || selection) dragTo(e.clientX,e.clientY);
 }
 canvas.addEventListener('pointermove',e=>{
-  if (drag?.id===e.pointerId && !(e.buttons&1)) return stopDrag();
+  if (drag?.id!==e.pointerId) return;
+  // AppKit can deliver a primary press and drag with buttons=0 in WebKit.
+  // A zero mask means release only after a held button was reported.
+  // Otherwise rely on pointer capture, up/cancel and window focus.
+  if (e.buttons&1) drag.buttonSeen=true;
+  else if (drag.buttonSeen || !canvas.hasPointerCapture(e.pointerId)) return stopDrag();
   trackPageDrag(e);
 });
 window.addEventListener('blur',stopDrag);
@@ -722,8 +788,9 @@ function focusPage() {
 async function writeSelection(cut) {
   const range=selection,r=revision;
   if (!range?.safe || rendered!==r || draft()) return;
+  if (typeof pageText==='undefined') return notice(missingText,true);
   focusPage();
-  const text=doc.source.slice(range.a,range.b);
+  const text=pageText.toPage(doc.source.slice(range.a,range.b));
   try {
     await navigator.clipboard.writeText(text);
   } catch {
@@ -765,7 +832,7 @@ function pendingSplice(a,b,next) {
 function showFeedback(f) {
   const {a,b,length,next}=f;
   const last=b+next.length-length;
-  const text=next.slice(a,last);
+  const text=pageText.toPage(next.slice(a,last));
   // Source spaces may have no corresponding PDF glyph.
   let left=a,right=b;
   while (left>0 && !byOffset.has(left) && next[left-1]===' ') left--;
@@ -824,7 +891,12 @@ function showFeedback(f) {
   f.layers.push(ink,caret);
   $('status').textContent='Typing · Verifying layout…';
 }
-function replace(a,b,text) {
+function joinsCommand(source,a,b,text) {
+  // A space after a control word separates the command from its argument.
+  const prefix=source.slice(source.lastIndexOf('\n',a-1)+1,a);
+  return /\\[A-Za-z@]+$/.test(prefix) && /^[A-Za-z@]/.test(text||source.slice(b,b+1));
+}
+function replace(a,b,literal) {
   const c=doc.cursor;
   if (!c || draft()) return;
   if (selection) {
@@ -834,16 +906,10 @@ function replace(a,b,text) {
     }
     ({a,b}=selection);
   } else if (a<c.start || b>c.end) return;
-  // Permit email punctuation only inside a verified literal typewriter field.
-  const prefix=doc.source.slice(doc.source.lastIndexOf('\n',a-1)+1,a);
-  const inTypewriter=/\\texttt *\{[^{}]*$/.test(prefix);
-  const allowed=inTypewriter ? /^[A-Za-z0-9 .,!?:;/@+-]*$/ : /^[A-Za-z0-9 .,!?\r\n]*$/;
-  if (!allowed.test(text)) {
-    notice('For special characters or LaTeX commands, use LaTeX source.');
-    return;
-  }
-  // A space after a control word separates the command from its argument.
-  if (usesProjectEngine() && /\\[A-Za-z@]+$/.test(prefix) && /^[A-Za-z@]/.test(text||doc.source.slice(b,b+1))) {
+  let text;
+  try {text=pageText.toSource(literal);}
+  catch (error) {return notice(error.message);}
+  if (usesProjectEngine() && joinsCommand(doc.source,a,b,text)) {
     notice('This space separates a LaTeX command. Edit it in LaTeX source.');
     return;
   }
@@ -855,6 +921,7 @@ function replace(a,b,text) {
   const right=selection ? anchor(b).end : c.end;
   const pending=pendingSplice(a,b,next);
   change(next,{start:left,end:right+text.length-(b-a),offset:a+text.length,paragraph:c.paragraph});
+  if (text!==literal) notice(literalNotice);
   if (pending) {
     feedback=pending;
     showFeedback(pending);
@@ -874,6 +941,7 @@ function newParagraph() {
 }
 function applyKey(key,extend) {
   if (!doc.cursor || draft()) return;
+  if (typeof pageText==='undefined' && !arrows.has(key)) return notice(missingText,true);
   const o=doc.cursor.offset;
   if (arrows.has(key)) {
     if (extend) return move(key,true);
@@ -890,8 +958,8 @@ function applyKey(key,extend) {
     const at=doc.cursor.paragraph;
     change(doc.source.slice(0,at)+doc.source.slice(o),anchor(at));
   }
-  else if (key==='Backspace') replace(o-1,o,'');
-  else if (key==='Delete') replace(o,o+1,'');
+  else if (key==='Backspace') replace(pageText.before(doc.source,o,doc.cursor.start),o,'');
+  else if (key==='Delete') replace(o,pageText.after(doc.source,o,doc.cursor.end),'');
   else if (key==='Enter') newParagraph();
   else replace(o,o,typeof key==='string' ? key : key.text);
 }
@@ -909,8 +977,9 @@ canvas.addEventListener('keydown',e=>{
     return;
   }
   if (e.key==='Escape') { clearSelection(); paint(); revealSourceMatch(); return; }
-  if (!doc.cursor || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
-  if (!arrows.has(e.key) && e.key.length!==1 && !['Backspace','Delete','Enter'].includes(e.key)) return;
+  if (!doc.cursor || e.metaKey || e.ctrlKey || e.isComposing) return;
+  const printable=Array.from(e.key).length===1;
+  if (!printable && (e.altKey || (!arrows.has(e.key) && !['Backspace','Delete','Enter'].includes(e.key)))) return;
   e.preventDefault();
   dispatchKey(e.key,e.shiftKey);
 });
@@ -918,6 +987,9 @@ canvas.addEventListener('paste',e=>{
   e.preventDefault();
   const text=e.clipboardData.getData('text/plain');
   if (doc.cursor && text) dispatchKey({text});
+});
+canvas.addEventListener('compositionend',e=>{
+  if (e.target===canvas && doc.cursor && e.data) dispatchKey({text:e.data});
 });
 const formulaDialog=$('formulaDialog'), formulaInput=$('formulaInput');
 let formulaEdit=null, pageLayout;
@@ -1111,7 +1183,7 @@ function bodyCaret({afterSelection=false}={}) {
   const line=doc.source.slice(doc.source.lastIndexOf('\n',at-1)+1).split(/\r?\n/,1)[0];
   const prose=line.replace(/^\s*\\noindent\b/,'').replace(/\\\([^$%]*?\\\)|(?<!\\)\$[^$%]+\$/g,'')
                   .replace(/\(\\ref\{[A-Za-z0-9:._-]+\}\)|\\(?:eq)?ref\{[A-Za-z0-9:._-]+\}/g,'');
-  if (!/^[A-Za-z0-9 .,!?]+$/.test(prose)) return notice('Place the cursor in a body paragraph first.');
+  if (!/^[A-Za-z0-9 .,!?:;/@+*=()-]+$/.test(prose)) return notice('Place the cursor in a body paragraph first.');
   return at;
 }
 $('insertFormula').onclick=()=>{
@@ -1119,18 +1191,24 @@ $('insertFormula').onclick=()=>{
   if (at!=null) startFormula(at,at,'inline');
 };
 // Follow only the preamble inputs already present in this project. A package
-// list may live in a shared setup file. Add at most one line in the root.
-function ensurePackage(files,root,packageName) {
+// list may live in a shared setup file. Only add the setup in the root.
+function ensurePackage(files,root,packageName,setup=['\\usepackage{'+packageName+'}']) {
   const source=files[root], code=citationCode(source);
   const begins=[...code.matchAll(/\\begin\s*\{document\}/g)];
   if (begins.length!==1) throw Error('Could not find a unique document preamble. Check the main LaTeX file.');
   const at=begins[0].index;
   const visited=new Set([root]), pending=[code.slice(0,at)];
   for (const preamble of pending) {
-    for (const m of preamble.matchAll(/\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\]\s*)?\{([^{}]+)\}/g))
-      if (m[1].split(',').some(pkg=>pkg.trim()===packageName)) return 0;
+    const linked=[];
+    for (const m of preamble.matchAll(/\\(usepackage|RequirePackage|LoadClass|documentclass)\s*(?:\[[^\]]*\]\s*)?\{([^{}]+)\}/g)) {
+      if (['usepackage','RequirePackage'].includes(m[1]) &&
+          m[2].split(',').some(pkg=>pkg.trim()===packageName)) return 0;
+      if (typeof localPackageFiles==='function') linked.push(...localPackageFiles(m[1],m[2]));
+    }
     for (const m of preamble.matchAll(/\\input\s*\{(?:\.\/)?([^{}]+)\}/g)) {
-      const name=m[1].endsWith('.tex')?m[1]:m[1]+'.tex';
+      linked.push(/\.(tex|sty|cls)$/.test(m[1])?m[1]:m[1]+'.tex');
+    }
+    for (const name of linked) {
       if (!visited.has(name) && Object.hasOwn(files,name)) {
         visited.add(name);
         pending.push(citationCode(files[name]));
@@ -1138,7 +1216,7 @@ function ensurePackage(files,root,packageName) {
     }
   }
   const nl=source.match(/\r\n?|\n/)?.[0]??'\n';
-  const line='\\usepackage{'+packageName+'}'+nl;
+  const line=setup.join(nl)+nl;
   files[root]=source.slice(0,at)+line+source.slice(at);
   return line.length;
 }
@@ -1444,6 +1522,7 @@ function sourceBoxes(a,b) {
       run={...g,line,offset:i};
       boxes.push(run);
     }
+    i=g.end-1;
   }
   // Some regions have a verified range only for the entire object. Prefer
   // exact letters when a cell also provides character-level mapping.
@@ -1549,6 +1628,7 @@ input.addEventListener('keyup',e=>{
 });
 function panel(open) {
   if (!open && draft() && !confirm('Discard unapplied source edits?')) return;
+  if (!open && $('findScope')?.value==='source') window.documentFind?.dismiss();
   scrollLink.restore();
   $('sourcePanel').hidden=!open;
   $('sourceToggle').setAttribute('aria-pressed',open);
@@ -1564,9 +1644,10 @@ function panel(open) {
     if (!selection) $('hint').textContent=pageHint();
   }
   resize();
-  if (!open && !selection) paint(true);
+  if (!open && !selection) paint();
 }
 input.oninput=()=>{
+  window.documentFind?.dismiss();
   if (sourceMatch) clearSelection();
   if (draft()) pages.querySelector('.caret')?.remove();
   controls();
@@ -1579,8 +1660,9 @@ $('applySource').onclick=()=>{
     change(source);
   } else if (revision!==rendered && !inFlight) render();
 };
-function download(blob,name) {
-  if (window.pageTeXDesktop) return window.pageTeXDesktop.save(blob,name);
+function download(blob,name,projectRoot) {
+  name=name.split('/').pop();
+  if (window.pageTeXDesktop) return window.pageTeXDesktop.save(blob,name,projectRoot);
   const a=document.createElement('a');
   a.href=URL.createObjectURL(blob);
   a.download=name;
@@ -1596,7 +1678,7 @@ $('saveTex').onclick=async()=>{
     if (project) {
       const res=await post('/archive',source,revision);
       if (res.headers.get('Content-Type')!=='application/zip') throw Error((await res.json()).error);
-      if (!await download(await res.blob(),project.root.replace(/\.tex$/i,'.zip'))) return;
+      if (!await download(await res.blob(),project.root.replace(/\.tex$/i,'.zip'),project.root)) return;
     } else if (!await download(new Blob([source],{type:'text/plain;charset=utf-8'}),name)) return;
     saved=project?.files??source;
     controls();
@@ -1633,27 +1715,71 @@ function activateFile(name) {
 }
 $('projectFile').onchange=e=>activateFile(e.target.value);
 
-function dependencies(source,available) {
+// Browser folder inputs include the picked folder's own name. Keep the rest
+// of the path verbatim, even for two chapters with the same basename.
+function projectName(file) {
+  if (file.projectPath) return file.projectPath; // Verified desktop reopen.
+  if (!file.webkitRelativePath) return file.name;
+  const [folder,...parts]=file.webkitRelativePath.split('/');
+  if (!folder || parts.at(-1)!==file.name) throw Error('Incomplete project path for '+file.name);
+  return parts.join('/');
+}
+function validateProjectPaths(paths) {
+  const seen=new Map();
+  for (const path of paths) {
+    const parts=path.split('/');
+    let key='';
+    for (const [i,part] of parts.entries()) {
+      const folded=part.normalize('NFD').toUpperCase().toLowerCase();
+      if (!part || /[\\:\p{Cc}\p{Cf}\p{Cs}]|[ .]$/u.test(part) ||
+          ['.git','git~1','.gitmodules'].includes(folded))
+        throw Error('Unsupported project path: '+path);
+      key+='/'+folded;
+      const directory=i<parts.length-1;
+      if (seen.has(key) && (!directory || seen.get(key)!==part))
+        throw Error('Conflicting file or folder name: '+path);
+      seen.set(key,directory?part:null);
+    }
+  }
+}
+function dependencies(source,available,graphics,images) {
   const names=new Set();
   const code=source.replace(/(?<!\\)%[^\r\n]*/g,'');
+  // TeX resolves literal file references from the project directory, even
+  // inside included chapters. Never fall back to a basename search.
+  for (const paths of code.matchAll(/\\graphicspath\s*\{((?:\s*\{[^{}\\]+\}\s*)+)\}/g)) {
+    for (const entry of paths[1].matchAll(/\{([^{}]+)\/\}/g)) {
+      const dir=entry[1].replace(/^\.\//,'');
+      if (dir!=='.') {
+        validateProjectPaths([dir]);
+        graphics.add(dir+'/');
+      }
+    }
+  }
+  for (const m of code.matchAll(/\\input\b\s+(?:"([^"]+)"|([^\s{}%\\]+))/g)) {
+    const name=(m[1]||m[2]).replace(/^\.\//,'');
+    if (!name.includes('#')) names.add(/\.(tex|sty|cls)$/.test(name)?name:name+'.tex');
+  }
   for (const m of code.matchAll(/\\(input|include|includegraphics)\s*\*?\s*(?:\[[^\]]*\]\s*)?\{([^{}]+)\}/g)) {
     const name=m[2].replace(/^\.\//,'');
     if (name.includes('\\')) continue;
-    if (m[1]==='includegraphics' && !/\.(pdf|png|jpe?g)$/.test(name)) {
-      const matches=['pdf','png','jpg','jpeg'].map(ext=>name+'.'+ext).filter(n=>available.has(n));
-      if (matches.length>1) throw Error('More than one image matches '+name+'. Specify the extension in LaTeX source.');
-      if (matches.length) { names.add(matches[0]); continue; }
+    if (m[1]==='includegraphics') {
+      images.add(name);
+    } else {
+      names.add(/\.(tex|sty|cls)$/.test(name)?name:name+'.tex');
     }
-    names.add(m[1]==='includegraphics'||name.endsWith('.tex')?name:name+'.tex');
   }
-  for (const m of code.matchAll(/\\(bibliography|bibliographystyle)\s*\{([^{}]+)\}/g)) {
-    const style=m[1]==='bibliographystyle',ext=style?'.bst':'.bib';
+  const extensions={bibliography:'.bib',bibliographystyle:'.bst',documentclass:'.cls',LoadClass:'.cls',
+                    usepackage:'.sty',RequirePackage:'.sty'};
+  for (const m of code.matchAll(/\\(bibliography|bibliographystyle|documentclass|LoadClass|usepackage|RequirePackage)\s*(?:\[[^\]]*\]\s*)?\{([^{}]+)\}/g)) {
+    const ext=extensions[m[1]];
     for (const raw of m[2].split(',')) {
       const base=raw.trim().replace(/^\.\//,'');
       if (!base || base.includes('\\')) continue;
       const name=base.endsWith(ext)?base:base+ext;
-      // Prefer an explicitly selected local style. TeX Live supplies standard styles.
-      if (!style || available.has(name)) names.add(name);
+      // TeX Live supplies standard styles. An explicit directory or an
+      // existing project file denotes a local dependency.
+      if (ext==='.bib' || raw.includes('/') || available.has(name)) names.add(name);
     }
   }
   return names;
@@ -1665,28 +1791,53 @@ function encodeAsset(bytes) {
   for (let i=0;i<bytes.length;i+=8192) binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
   return btoa(binary);
 }
-async function readProject(main,selected,{reopening=false,archive=false}={}) {
-  const available=new Map(selected.map(f=>[f.name,f]));
-  if (available.size!==selected.length) throw Error('Choose a single folder with distinct filenames.');
-  available.set(main.name,main);
+async function readProject(main,selected,{reopening=false,archive=false,folder=false}={}) {
+  const available=new Map(selected.map(f=>[projectName(f),f]));
+  if (available.size!==selected.length) throw Error('Choose the project folder to distinguish files with the same name.');
+  let root=projectName(main);
+  if (folder) {
+    // The first selection authorizes the main file. The second supplies
+    // paths. Do not silently select another file named main.tex.
+    const candidates=selected.filter(f=>f.name===main.name && f.size===main.size && f.lastModified===main.lastModified);
+    if (candidates.length!==1) throw Error('Choose the project folder containing the selected '+main.name+' or reopen the main file.');
+    root=projectName(candidates[0]);
+  }
+  available.set(root,main);
   // Preserve every file in a saved project, even a linked bibliography or
   // image which the current source no longer references.
-  const files=Object.create(null), missing=[], queue=new Set(archive?available.keys():[main.name]);
+  const files=Object.create(null), missing=[], queue=new Set(archive?available.keys():[root]);
   const hashes=!reopening && window.pageTeXDesktop?.remember ? Object.create(null) : null;
+  const graphics=new Set(), images=new Set();
+  function* inputs() {
+    // Iterating this Set also visits dependencies added by each source.
+    // A later style or preamble may supply a graphicspath for an earlier
+    // chapter, so resolve image names only after all source inputs.
+    yield* queue;
+    for (const name of images) {
+      const options=/\.(pdf|png|jpe?g)$/.test(name)?[name]:['pdf','png','jpg','jpeg'].map(ext=>name+'.'+ext);
+      const matches=['',...graphics].flatMap(dir=>options.map(candidate=>dir+candidate)).filter(n=>available.has(n));
+      if (matches.length>1) throw Error('More than one image matches '+name+'. Specify the full path and extension in LaTeX source.');
+      const path=matches[0]??name;
+      if (!queue.has(path)) { queue.add(path); yield path; }
+    }
+  }
   let size=0;
-  for (const name of queue) {
+  for (const name of inputs()) {
+    validateProjectPaths([name]);
     const file=available.get(name);
     if (!file) { missing.push(name); continue; }
-    if ((size+=file.size)>projectLimit) throw Error('This project exceeds the local import limit of 11 MB.');
+    if ((size+=file.size)>projectLimit) throw Error('Adding '+name+' exceeds the local import limit of 11 MB.');
     const bytes=await file.arrayBuffer();
     if (hashes) hashes[name]=encodeAsset(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)));
-    if (/\.(tex|bib|bst)$/.test(name)) {
+    if (/\.(tex|bib|bst|sty|cls)$/.test(name)) {
       files[name]=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes);
-      if (!archive && name.endsWith('.tex')) for (const dep of dependencies(files[name],available)) queue.add(dep);
+      if (!archive && /\.(tex|sty|cls)$/.test(name))
+        for (const dep of dependencies(files[name],available,graphics,images)) queue.add(dep);
     } else if (/\.(pdf|png|jpe?g)$/.test(name)) {
       files[name]=encodeAsset(new Uint8Array(bytes));
     } else throw Error('Unsupported project file: '+name);
   }
+  validateProjectPaths(queue);
   if (reopening && (revision || draft() || openingFile)) return;
   if (missing.length) {
     if (reopening) throw Error('Missing project files for '+main.name+'.');
@@ -1697,19 +1848,19 @@ async function readProject(main,selected,{reopening=false,archive=false}={}) {
   }
   if (draft()) return notice('Apply or close your source draft first.');
   pendingMain=null;
-  const project=archive || queue.size>1?{root:main.name,files}:null;
-  const source=files[main.name];
+  const project=archive || queue.size>1 || root.includes('/')?{root,files}:null;
+  const source=files[root];
+  if (hashes) await window.pageTeXDesktop.remember(root,hashes);
   saved=project?.files??source;
   if (reopening) {
     // There is no previous document to undo back to on a fresh launch.
-    doc={source,name:main.name,project,cursor:null};
+    doc={source,name:root,project,cursor:null};
     revision++;
     input.value=source;
     status('busy','Typesetting…');
     render();
   } else {
-    change(source,null,main.name,undefined,project);
-    if (hashes) window.pageTeXDesktop.remember(main.name,hashes).catch(err=>notice(err.message));
+    change(source,null,root,undefined,project);
   }
   controls();
 }
@@ -1719,10 +1870,12 @@ $('chooseFolder').onclick=()=>{
   $('folderInput').click();
 };
 $('folderInput').onchange=async e=>{
-  const files=[...e.target.files].filter(f=>f.webkitRelativePath.split('/').length===2);
+  const files=[...e.target.files];
   e.target.value='';
   if (!pendingMain || !files.length) return;
-  try {await readProject(pendingMain,files);} catch(err) {notice(err.message,true);}
+  openingFile=true;
+  try {await readProject(pendingMain,files,{folder:true});} catch(err) {notice(err.message,true);}
+  finally {openingFile=false;}
 };
 $('openTex').onclick=()=>{
   if (draft()) return notice('Apply or close your source draft first.');
@@ -1761,16 +1914,32 @@ $('highlight').onclick=()=>{
   $('highlight').setAttribute('aria-pressed',on);
   $('hint').textContent=on?'Click any green word and type.':pageHint();
 };
+const zoomPicker=$('zoom'), standardWidth=820;
 let canvasWidth,canvasHeight;
+function fitPercent() {
+  return Math.round(canvas.clientWidth*100/standardWidth);
+}
 function resize() {
   canvasWidth=canvas.clientWidth;
   canvasHeight=canvas.clientHeight;
-  const scale=zoom??Math.max(.4,Math.min(1,(canvas.clientWidth-40)/820));
-  document.documentElement.style.setProperty('--paper',Math.round(820*scale)+'px');
-  $('zoom').textContent=Math.round(scale*100)+'%';
-  // Refit before revealing the range. On later pages a change in paper
-  // width can move the selected text by several screen heights.
-  revealPageMatch();
+  if (!canvasWidth) return;
+  const fit=zoomPicker.value==='width';
+  const width=fit?canvasWidth:Math.round(standardWidth*Number(zoomPicker.value)/100);
+  zoomPicker.title=fit?'Page Width ('+fitPercent()+'%)':'Zoom';
+  // Anchor the same point on the visible sheet. The gaps between sheets
+  // do not scale, and an old insertion point may be many pages away.
+  const center=canvas.scrollTop+canvasHeight/2;
+  const sheet=canvas.scrollTop>0 && width!==pages.offsetWidth &&
+    Array.from(pages.children).find(page=>page.offsetTop+page.offsetHeight>=center);
+  const fraction=sheet && (center-sheet.offsetTop)/sheet.offsetHeight;
+  const caret=pages.querySelector('.caret')?.getBoundingClientRect();
+  const view=canvas.getBoundingClientRect();
+  const visible=caret && caret.bottom>=view.top && caret.top<=view.bottom;
+  pages.style.width=width+'px';
+  if (sheet) canvas.scrollTop=sheet.offsetTop+fraction*sheet.offsetHeight-canvas.clientHeight/2;
+  if (fit) canvas.scrollLeft=0;
+  if (selection || visible) revealPageMatch();
+  else if (!$('sourcePanel').hidden) scrollLink.remember();
 }
 function revealPageMatch() {
   if (!input.readOnly) revealPagePosition();
@@ -1779,7 +1948,7 @@ function revealPageMatch() {
 function revealPagePosition() {
   if (drag) return;
   if (!selection) {
-    const caret=sourceMatch && doc.cursor && pages.querySelector('.caret');
+    const caret=doc.cursor && pages.querySelector('.caret');
     if (!caret) return;
     const box=caret.getBoundingClientRect(), view=canvas.getBoundingClientRect();
     if (box.top<view.top || box.bottom>view.top+canvas.clientHeight || box.left<view.left || box.right>view.right)
@@ -1800,19 +1969,41 @@ function revealPagePosition() {
   }
   canvas.scrollTop+=(top+bottom-canvas.clientHeight)/2-canvas.getBoundingClientRect().top;
 }
-$('minus').onclick=()=>{zoom=Math.max(.4,parseInt($('zoom').textContent)/100-.1);resize();};
-$('plus').onclick=()=>{zoom=Math.min(2,parseInt($('zoom').textContent)/100+.1);resize();};
-$('zoom').onclick=()=>{zoom=null;resize();};
+function setZoom(value) {
+  // A step from Page Width can land between the standard percentages.
+  zoomPicker.querySelector('[data-step]')?.remove();
+  const presets=Array.from(zoomPicker.options);
+  if (!presets.some(option=>option.value===value)) {
+    const option=new Option(value+'%',value);
+    option.dataset.step='';
+    zoomPicker.add(option,presets.find(item=>Number(item.value)>Number(value))??null);
+  }
+  zoomPicker.value=value;
+  resize();
+  if ($('sourcePanel').hidden) focusPage();
+}
+function zoomBy(delta) {
+  const fit=fitPercent(), percent=zoomPicker.value==='width'?fit:Number(zoomPicker.value);
+  // Even a very wide display can start above 200%. Never reverse a step.
+  const limit=Math.max(200,fit*2);
+  if (delta>0 && percent>=limit || delta<0 && percent<=10) return;
+  const next=delta>0?Math.min(percent+delta,limit):Math.max(10,percent+delta);
+  setZoom(String(next));
+}
+$('minus').onclick=()=>zoomBy(-10);
+$('plus').onclick=()=>zoomBy(10);
+zoomPicker.onchange=()=>setZoom(zoomPicker.value);
 new ResizeObserver(()=>{
   if (canvas.clientWidth!==canvasWidth || canvas.clientHeight!==canvasHeight) resize();
 }).observe(canvas);
-for (const id of ['highlight','zoom','plus','minus','undo','redo','reset']) {
+for (const id of ['highlight','undo','redo','reset']) {
   $(id).addEventListener('click',()=>{
     if ($('sourcePanel').hidden) canvas.focus({preventScroll:true});
   });
 }
 document.addEventListener('keydown',e=>{
   if (!e.metaKey && !e.ctrlKey) return;
+  if (e.target===$('findQuery') || e.target===$('replaceQuery')) return;
   if (e.key.toLowerCase()==='s') {e.preventDefault();$('saveTex').click();}
   if (e.target===input && e.key==='Enter') {e.preventDefault();$('applySource').click();}
   if (e.target!==input && e.key.toLowerCase()==='z') {e.preventDefault();(e.shiftKey?redo:undo)();}
@@ -1825,6 +2016,11 @@ window.addEventListener('beforeunload',e=>{
 // The Mac bridge is installed at document end. Wait for it before choosing
 // the initial document, and keep the example available for Reset sample.
 window.addEventListener('load',async()=>{
+  if (window.localProject) {
+    try { await window.localProject.reopen(); }
+    catch (err) { status('error','Could not open project'); notice(err.message,true); }
+    return;
+  }
   const example=fetch('/sample.tex',{signal:AbortSignal.timeout(10000)})
     .then(r=>r.ok?r.text():null).catch(()=>null);
   let warning='';

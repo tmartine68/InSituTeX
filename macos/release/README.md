@@ -129,6 +129,22 @@ exercise the signing decisions and failure paths without using an account.
    editing, multi-file incremental updates, character mapping and PDF export.
    `source-assets.sh` creates the additional source downloads and checksums.
 
+## Manual Overleaf sync
+
+Starting in 1.8, the distribution build includes the manual Overleaf client.
+It uses Apple's Git installation when available. No Git executable, demo
+project, pilot or scheduled sync control ships in the image. The native app
+starts the bundled project and sync workers separately from the HTTP
+service. Custom Python and editor folders are for local documents only.
+The [user guide](../../docs/OVERLEAF_PROJECTS.md) covers prerequisites
+and how the release and development workspaces differ.
+
+The packaged tests check missing Git without running the installer shim,
+reject demo and pilot modes, and exercise offline saves, reopening, Find,
+rendering and PDF export on synthetic files. To check the exchange with a
+local Git server and dummy credentials from a development checkout, run
+`python3 experiments/incremental/overleaf_test_http.py -v`.
+
 The distributed app uses its own preferences, a service on 127.0.0.1
 port 8769 and a per-user cache under `~/Library/Caches/io.github.tmartine68.InSituTeX.live`.
 The development app uses port 8768. The local service accepts trusted

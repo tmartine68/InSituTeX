@@ -2,13 +2,31 @@ import unittest
 
 import pymupdf
 
-from comments import Comment, scan_comments
+from comments import Comment, comment_command, scan_comments
 from equations import units
 from project import render_project
-from prose import PROSE
+from prose import PROSE, tagged_files
 
 
 class CommentRanges(unittest.TestCase):
+    def test_alias_only_maps_package_notes_across_the_project(self):
+        copy = r'\NewCommandCopy{\InSituTodo}{\todo}'
+        alias = copy+'\r\n'+r'\let\todo\InSituOriginalTodo'
+        self.assertEqual(comment_command(copy),r'\todo')
+        self.assertEqual(comment_command('% '+alias+'\r\n\\begin{document}'+alias),r'\todo')
+        root = ('\\documentclass{article}\r\n\\usepackage{todonotes}\r\n'+alias+
+                '\r\n\\begin{document}\\input{parts/a}\\input{parts/b}\\end{document}')
+        old = r'\todo[key]{Old}'
+        files = {'main.tex':root.encode(), 'parts/a.tex':old.encode(),
+                 'parts/b.tex':('% 🧪\r\n'+r'\InSituTodo[inline]{New}').encode()}
+        tagged,records = tagged_files('main.tex',files)
+        self.assertEqual(tagged['parts/a.tex'],files['parts/a.tex'])
+        self.assertNotEqual(tagged['parts/b.tex'],files['parts/b.tex'])
+        self.assertEqual(len(records),1)
+        for nested in (old,r'\InSituTodo{nested}'):
+            text = r'\InSituTodo{Outer '+nested+'}'
+            self.assertFalse(list(scan_comments(text,False,command=comment_command(root))))
+
     def test_nested_body_options_whitespace_and_comments(self):
         prefix = ('% 🧪\r\n'+r'\begin{document}\todo % ]'+'\r\n'+
                   r' [inline,author={A ] B},color=blue!10] % ignored {'+'\r\n {')

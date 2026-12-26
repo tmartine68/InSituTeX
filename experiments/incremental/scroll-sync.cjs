@@ -83,7 +83,7 @@ async function exercise(browser) {
   await scroll(canvas,single,'Bravo');
   await matched(single,'Bravo');
   await page.click('#cancel');
-  await page.click('#zoom');
+  await page.selectOption('#zoom','width');
   await page.setViewportSize({width:1180,height:770});
   await page.setInputFiles('#openFile',project.map(([name,text])=>
     ({name,mimeType:'text/plain',buffer:Buffer.from(text)})));

@@ -20,14 +20,17 @@ def targets(source):
     closing = None
     start = offset = 0
     for row, line in enumerate(source.splitlines(keepends=True), 1):
-        code = re.split(r'(?<!\\)%', line, 1)[0]
+        code = re.split(r'(?<!\\)%', line, maxsplit=1)[0]
         base = offset
         offset += units(line)
         if closing is None:
             opening = OPEN.match(code)
             if not opening:
-                if '$$' not in code and r'\$' not in code:
-                    for match in INLINE.finditer(code):
+                # Literal prices and inline math may share a line. Mask only
+                # unambiguous escaped dollars and retain the original indices.
+                masked = re.sub(r'(?<!\\)\\\$', 'xx', code)
+                if '$$' not in masked and r'\$' not in masked:
+                    for match in INLINE.finditer(masked):
                         a,b = match.span(1 if match[1] is not None else 2)
                         if code[a:b].strip():
                             inline.setdefault(row,[]).append(

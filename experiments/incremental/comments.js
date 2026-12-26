@@ -6,6 +6,28 @@ const commentDialog=$('commentDialog'), commentInput=$('commentInput');
 const commentApply=$('commentApply'), commentDelete=$('commentDelete');
 let commentEdit;
 
+// Only use this preamble when LaTeX actually rejects our new package line.
+// An optional argument uses a second control sequence named \string\todo.
+// Preserve both definitions, including the absence of that second one.
+const isolatedTodo=String.raw`% Keep the document's \todo and use \InSituTodo for todonotes.
+\ifdefined\InSituOriginalTodo\errmessage{InSituOriginalTodo already defined}\fi
+\ifdefined\InSituOriginalTodoBody\errmessage{InSituOriginalTodoBody already defined}\fi
+\ifcsname\string\InSituTodo\endcsname\errmessage{InSituTodo helper already defined}\fi
+\let\InSituOriginalTodo\todo
+\ifcsname\string\todo\endcsname
+  \ExpandArgs{Nc}\let\InSituOriginalTodoBody{\string\todo}
+\fi
+\let\todo\relax
+\usepackage{todonotes}
+\NewCommandCopy{\InSituTodo}{\todo}
+\let\todo\InSituOriginalTodo
+\ExpandArgs{c}\let{\string\todo}\InSituOriginalTodoBody`.split('\n');
+
+function usesIsolatedTodo(root) {
+  const preamble=citationCode(root).split(/\\begin\s*\{document\}/,1)[0];
+  return /\\NewCommandCopy\{\\InSituTodo\}\{\\todo\}\s*\\let\\todo\\InSituOriginalTodo\b/.test(preamble);
+}
+
 function activeComment(field) {
   return field && field===commentEdit && commentDialog.open && field.file===doc.name &&
     field.revision===revision && revision===rendered && !draft();
@@ -32,7 +54,7 @@ function openComment(target) {
     end=+b.end;
     commandStart=+b.commandStart;
     commandEnd=+b.commandEnd;
-    if (b.file!==doc.name || !doc.source.startsWith('\\todo',commandStart) ||
+    if (b.file!==doc.name || !/^\\(?:todo|InSituTodo)(?![A-Za-z@])/.test(doc.source.slice(commandStart,start)) ||
         doc.source[start-1]!=='{' || doc.source[end]!=='}' || commandEnd!==end+1 ||
         !mappedComment(pageLayout,{file:b.file,start,end,commandStart,commandEnd}))
       return notice('Could not verify this comment. Check the LaTeX source.');
@@ -59,14 +81,20 @@ function openComment(target) {
 }
 
 function prepareComment(field,remove=false) {
-  const {file,insert,breaks,newline}=field;
   const value=commentInput.value, inline=$('commentInline').checked;
   if (!remove && field.job?.value===value && field.job.inline===inline) return field.job;
+  const promise=renderComment(field,value,inline,remove);
+  return field.job={value,inline,promise};
+}
+
+async function renderComment(field,value,inline,remove) {
+  const {file,insert,breaks,newline}=field;
   let line=0;
   const body=value.replace(/\n/g,()=>breaks[line++]??newline);
   const files={...doc.project?.files,[file]:doc.source};
   const root=doc.project?.root??file;
   let {start,end,commandStart,commandEnd}=field;
+  let addedPackage=false;
   if (remove) {
     files[file]=doc.source.slice(0,commandStart)+doc.source.slice(commandEnd);
     commandEnd=commandStart;
@@ -74,9 +102,11 @@ function prepareComment(field,remove=false) {
     if (!value.trim()) throw Error('Enter a comment first.');
     if (insert) {
       // The preamble and the active file change in one undoable transaction.
-      const shift=ensurePackage(files,root,'todonotes');
+      const isolated=field.isolate || usesIsolatedTodo(files[root]);
+      const shift=ensurePackage(files,root,'todonotes',field.isolate?isolatedTodo:undefined);
+      addedPackage=shift>0 && !isolated;
       if (file===root) commandStart+=shift;
-      const prefix=inline?'\\todo[inline]{':'\\todo{';
+      const prefix=(isolated?'\\InSituTodo':'\\todo')+(inline?'[inline]{':'{');
       start=commandStart+prefix.length;
       files[file]=files[file].slice(0,commandStart)+prefix+body+'}'+files[file].slice(commandStart);
     } else {
@@ -89,14 +119,24 @@ function prepareComment(field,remove=false) {
   }
   const next=files[file], project=doc.project && {...doc.project,files};
   const proposal={file,start,end,commandStart,commandEnd,next,project};
-  const promise=typeset(next,field.revision+1,project).then(layout=>{
-    // A closing brace in the input can leave a compilable *shorter* note.
-    // Do not accept a preview unless its entire range is accounted for.
-    if (!remove && !mappedComment(layout,proposal))
-      throw Error('Could not verify the whole note. Check the braces and make sure todonotes is enabled.');
-    return {...proposal,layout};
-  });
-  return field.job={value,inline,promise};
+  let layout;
+  try {
+    layout=await typeset(next,field.revision+1,project);
+  } catch (error) {
+    // Retry from the unchanged document, never from the failed preview.
+    // The conflicting definition can come from a class or an included file.
+    if (!addedPackage || !/^! LaTeX Error: Command \\todo already defined\./m.test(error.message) ||
+        !activeComment(field)) throw error;
+    field.isolate=true;
+    $('commentHelp').textContent='This document already uses \\todo. New comments will use \\InSituTodo and appear in the PDF.';
+    if (value!==commentInput.value || inline!==$('commentInline').checked) throw error;
+    return renderComment(field,value,inline,remove);
+  }
+  // A closing brace in the input can leave a compilable *shorter* note.
+  // Do not accept a preview unless its entire range is accounted for.
+  if (!remove && !mappedComment(layout,proposal))
+    throw Error('Could not verify the whole note. Check the braces and make sure todonotes is enabled.');
+  return {...proposal,layout};
 }
 
 async function previewComment(field) {
@@ -146,7 +186,7 @@ async function saveComment(remove) {
     // Prefer the next prose edge. At the end of a paragraph the preceding
     // edge may be the only valid place to resume typing.
     const mapped=at=>layout.data.pages.some(p=>p.hits.some(h=>
-      (h[5]??field.file)===field.file && (h[0]===at || h[0]+1===at)));
+      (h[5]??field.file)===field.file && (h[0]===at || (h[7]??h[0]+1)===at)));
     const offset=[commandEnd,commandStart].find(mapped);
     commentDialog.close();
     change(next,offset==null?null:{offset},field.file,layout,project);

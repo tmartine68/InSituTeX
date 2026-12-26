@@ -17,7 +17,7 @@ async function exercise(browser) {
     }};
     Object.defineProperty(navigator,'clipboard',{value:window.clip});
   });
-  await page.goto('http://127.0.0.1:8768/');
+  await page.goto('http://127.0.0.1:'+(process.env.INSITUTEX_PORT||8768)+'/');
   const s=fs.readFileSync('latex-word-prototype/sample.tex','utf8');
   const input=page.locator('#source');
   const hit=i=>page.locator('.hit[data-offset="'+i+'"]');
@@ -180,8 +180,12 @@ async function exercise(browser) {
     assert.equal(await hit(start+email.length).count(),0);
     await hit(start).click({position:{x:1,y:5}});
     await key('Backspace');
-    await key('_');
     assert.equal(await input.inputValue(),authors);
+    await key('_');
+    await ready(authors.slice(0,start)+'\\_'+authors.slice(start));
+    assert.equal(await caret(),start+2);
+    await key('Backspace');
+    await ready(authors);
   }
   await page.evaluate(()=>{window.clip.pause=false;});
   await drag(authors.indexOf('First Author'),authors.indexOf('Second Author')+6);

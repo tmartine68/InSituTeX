@@ -26,6 +26,9 @@ async function exercise(browser) {
     await page.click(id);
     return (await pending).path();
   };
+  const pdfText=async()=>execFileSync('.venv/bin/python',['-c',
+    'import pymupdf,sys; print(" ".join(" ".join(p.get_text().split()) for p in pymupdf.open(sys.argv[1])))',
+    await download('#savePdf')],{encoding:'utf8'});
   // Read the actual save, including every file in a project and its line endings.
   const verify=async files=>{
     const path=await download('#saveTex');
@@ -157,9 +160,7 @@ async function exercise(browser) {
     await input.fill(revised);
     await finish('#commentApply');
     await verify(expected(revised));
-    const pdf=execFileSync('.venv/bin/python',['-c',
-      'import pymupdf,sys; print(" ".join(" ".join(p.get_text().split()) for p in pymupdf.open(sys.argv[1])))',
-      await download('#savePdf')],{encoding:'utf8'});
+    const pdf=await pdfText();
     assert(pdf.includes(revised),pdf);
     assert(!pdf.includes(body),pdf);
     await edit(notes.first(),expected(revised),file,revised);
@@ -169,6 +170,67 @@ async function exercise(browser) {
     await history('#undo',expected(revised));
     await history('#redo',withPackage);
   }
+
+  // LaTeX can already own \todo, even via another file. Preserve the old
+  // optional argument implementation and never claim those calls as notes.
+  for (const project of [false,true]) {
+    const custom='\\newcommand{\\todo}[2][D]{Original(#1,#2)}\n';
+    const prose='Previous \\todo{Red} and \\todo[X]{Blue}.\n'+sentence;
+    const root=head+(project?'\\input{setup}\n':custom)+begin+(project?'\\input{part}\n':prose)+end;
+    const files=project?{'main.tex':root.replaceAll('\n','\r\n'),'setup.tex':custom,'part.tex':prose}:
+                        {'main.tex':root};
+    const file=project?'part.tex':'main.tex';
+    await open(files);
+    await place(files,file);
+    await button.click();
+    await input.fill(body);
+    await page.waitForSelector('#commentPreview canvas');
+    assert.equal(await notes.count(),0);
+    await finish('#commentApply');
+    assert.equal(await notes.count(),1);
+    const savedRoot=await page.evaluate(()=>doc.project?.files['main.tex']??doc.source);
+    const setup=savedRoot.slice(files['main.tex'].indexOf('\\begin'),savedRoot.indexOf('\\begin'));
+    assert.equal(setup.match(/\\usepackage\{todonotes\}/g)?.length,1);
+    assert(setup.includes('\\NewCommandCopy{\\InSituTodo}{\\todo}'));
+    if (project) assert(!/(?<!\r)\n/.test(setup));
+    const base={...files,'main.tex':files['main.tex'].replace('\\begin',setup+'\\begin')};
+    const expected=text=>({...base,[file]:base[file].replace('signal','\\InSituTodo{'+text+'}signal')});
+    await verify(expected(body));
+    await history('#undo',files);
+    await history('#redo',expected(body));
+    await edit(notes.first(),expected(body),file,body);
+    await input.fill(revised);
+    await finish('#commentApply');
+    await verify(expected(revised));
+    const pdf=await pdfText();
+    assert(pdf.includes('Original(D,Red) and Original(X,Blue)') && pdf.includes(revised),pdf);
+    await edit(notes.first(),expected(revised),file,revised);
+    await finish('#commentDelete');
+    await verify(base);
+    await open(files);
+    await open(base);
+    await place(base,file);
+    await button.click();
+    await page.check('#commentInline');
+    await input.fill(body);
+    await finish('#commentApply');
+    await verify({...base,[file]:base[file].replace('signal','\\InSituTodo[inline]{'+body+'}signal')});
+    assert.equal(await notes.count(),1);
+  }
+  console.log('PASS existing optional todo in root or separate preamble, custom PDF output, preview, exact saves, edit, undo, delete, reopen and reuse');
+
+  // An unrelated command already using our backup name must survive intact.
+  const occupied={'main.tex':head+'\\newcommand{\\todo}[1]{#1}\n'+
+    '\\newcommand{\\InSituOriginalTodo}{Reserved}\n'+begin+sentence+end};
+  await open(occupied);
+  await place(occupied,'main.tex');
+  await button.click();
+  await input.fill(body);
+  await page.click('#commentApply');
+  await page.waitForSelector('#commentError');
+  assert.match(await page.innerText('#commentError'),/InSituOriginalTodo already defined/);
+  await finish('#commentCancel');
+  await verify(occupied);
 
   // The same text in different notes must resolve by provenance on each page.
   const repeated='Review this.';

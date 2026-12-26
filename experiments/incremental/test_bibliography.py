@@ -1,13 +1,17 @@
 """Real XeLaTeX and BibTeX, including checkpoint invalidation."""
 from io import BytesIO
 from pathlib import Path
+import re
+import shutil
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
 import pymupdf
 
+from bibliography import run_bibtex
 from checkpoint import ENGINE, Session
 from project import archive, render_project, unpack
 
@@ -99,6 +103,80 @@ Again \cite{test}.""")
         del self.files['refs.bib']
         with self.assertRaisesRegex(ValueError,'refs.bib'):
             render_project(self.project,MAIN)
+
+    def test_acs_package_generated_control_file_and_missing_real_library(self):
+        root = 'paper/submission.tex'
+        source = r"""\documentclass{article}
+\usepackage{achemso}
+\begin{document}
+Results.\cite{test} More text.\bibnote{Extra bibliography note.}
+\bibliography{refs}
+\end{document}
+"""
+        files = {root:source, 'refs.bib':REFS}
+        project = dict(root=root,active=root,files=files)
+        with pymupdf.open(stream=render_project(project,source,pdf=True)) as pdf:
+            text = ' '.join(' '.join(p.get_text() for p in pdf).split())
+        self.assertIn('1903',text)
+        self.assertIn('Extra bibliography note.',text)
+        self.assertNotIn('acs-submission.bib',files)
+        del files['refs.bib']
+        with self.assertRaisesRegex(ValueError,r'BibTeX needs refs\.bib'):
+            render_project(project,source)
+
+    def test_acs_natmove_preserves_prose_and_citation_targets(self):
+        if not shutil.which('kpsewhich') or subprocess.run(
+                ['kpsewhich','achemso.cls'],stdout=subprocess.DEVNULL).returncode:
+            self.skipTest('requires the achemso class')
+        self.files['paper.tex'] = r"""\documentclass[journal=jacsat]{achemso}
+\title{Synthetic Test}
+\author{Academic Author}
+\affiliation{Example Laboratory}
+\email{test@example.org}
+\begin{document}
+\input{chapter}
+\bibliography{refs}
+\end{document}
+"""
+        # natmove removes preceding glue and looks ahead for punctuation.
+        cite = r'\cite{test}'
+        rows = ['We completed testing'+gap+cite+punct+' After this we repeated the trial.'
+                for gap in ('',' ','~','\n') for punct in ('','.',',',';',':')]
+        chapter = '% 😀\n' + '\n\n'.join(rows[:10]+[r'\newpage']+rows[10:])
+        self.project['active'] = 'chapter.tex'
+        self.files['chapter.tex'] = chapter
+        pages = render_project(self.project,chapter)['pages']
+        boxes = [b for p in pages for b in p['citations'] if b[6]=='chapter.tex']
+        self.assertEqual(len(boxes),len(rows))
+        # The leading emoji takes two UTF-16 units. Only the command is editable.
+        self.assertCountEqual([(b[0],b[5]) for b in boxes],
+                              [(m.start()+1,m.end()+1) for m in re.finditer(re.escape(cite),chapter)])
+        self.assertGreaterEqual(sum(bool(p['citations']) for p in pages),2)
+        # Every target is the same superscript 1, even after a moved period.
+        widths = [b[3]-b[1] for b in boxes]
+        self.assertGreater(min(widths),0)
+        self.assertLess(max(widths)-min(widths),.05)
+        hits = {h[0] for p in pages for h in p['hits'] if h[5]=='chapter.tex'}
+        for word in re.finditer('testing|After',chapter):
+            self.assertTrue(set(range(word.start()+1,word.end()+1)) <= hits,word)
+
+    def test_unverified_acs_names_are_still_missing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            def missing(name):
+                with self.assertRaisesRegex(ValueError,'BibTeX needs'):
+                    run_bibtex(folder,'main.tex',{},[(b'bibdata',name.encode())])
+            missing('acs-main')
+            path = folder/'acs-main.bib'
+            path.write_text(REFS)
+            missing('acs-main')
+            other = folder/'acs-other.bib'
+            other.write_text('@Control{achemso-control,\n}\n')
+            missing('acs-other')
+            missing('../acs-other')
+            path.unlink()
+            path.symlink_to(other)
+            missing('acs-main')
 
     def test_empty_library_and_manual_bibliography(self):
         self.files['chapter.tex'] = 'No citations yet.'

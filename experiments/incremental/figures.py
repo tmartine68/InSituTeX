@@ -3,6 +3,7 @@ import re
 from typing import NamedTuple
 
 from captions import GAP, RAW, TOKEN, WRAPPERS
+from project_paths import IMAGE_SUFFIXES, RENDER_PATH
 
 
 class Figure(NamedTuple):
@@ -13,10 +14,9 @@ class Figure(NamedTuple):
 
 FLOATS = {'figure','figure*'}
 COMMANDS = {r'\includegraphics',r'\includegraphics*'}
-EXTENSIONS = ('.pdf','.png','.jpg','.jpeg')
-# Match the flat project importer's filename rules. Preserve any explicit
-# relative prefix in the source range, but omit it from project lookups.
-NAME = re.compile(r'(?:\./)?([A-Za-z0-9_][A-Za-z0-9_. -]{0,150}(?:\.(?:pdf|png|jpg|jpeg))?)')
+# Preserve any explicit ./ in the source range, but omit it from lookups.
+NAME = re.compile(r'(?:\./)?(' + RENDER_PATH + ')')
+GRAPHICS_PATH = re.compile(r'\\graphicspath\s*\{((?:\s*\{(?:\./)?' + RENDER_PATH + r'/\})+)\s*\}')
 TOKENS = re.compile(r'\\newif\s*\\if[A-Za-z@]+|' + TOKEN.pattern + r'|\$\$?',re.S)
 # A command immediately preceding the graphic might consume the control
 # sequence itself (for example \string\includegraphics or \let\includegraphics).
@@ -25,16 +25,25 @@ NO_ARGUMENT = {r'\centering',r'\raggedleft',r'\raggedright',r'\hfill',r'\vfill',
                r'\newpage',r'\fi',r'\)',r'\]'}
 
 
-def resolve_graphic(path,files):
+def graphics_paths(preamble):
+    """Only expand a single literal list of project folders in the root."""
+    code = re.sub(r'(?<!\\)%[^\r\n]*','',preamble).partition(r'\begin{document}')[0]
+    declaration = GRAPHICS_PATH.search(code)
+    if not declaration or code.count(r'\graphicspath')!=1:
+        return ()
+    return tuple(p.removeprefix('./') for p in re.findall(r'\{([^{}]+)\}',declaration[1]))
+
+
+def resolve_graphic(path,files,prefixes=()):
     """Resolve only a literal, unique project image. Never search the host."""
     match = NAME.fullmatch(path)
     if not match:
         return None
     name = match[1]
-    if name.endswith(EXTENSIONS):
-        return name if name in files else None
-    matches = [name+ext for ext in EXTENSIONS if name+ext in files]
-    return matches[0] if len(matches)==1 else None
+    extensions = ('',) if name.endswith(IMAGE_SUFFIXES) else IMAGE_SUFFIXES
+    matches = {prefix+name+ext for prefix in ('',*prefixes) for ext in extensions
+               if prefix+name+ext in files}
+    return next(iter(matches)) if len(matches)==1 else None
 
 
 def _filename(source,token):
