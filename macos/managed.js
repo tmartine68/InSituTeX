@@ -9,7 +9,7 @@
   $('engineName').before(label);
   document.querySelector('.sourceHelp span').textContent=
     'Apply with ⌘ Enter. Unapplied text is saved separately as a local draft.';
-  let version, generation, pending, persisted, writing, inProgress, timer, failure;
+  let version, generation, pending, persisted, writing, inProgress, timer, failure, savedManifest;
   let composing=false, boundary=null;
   // The native timer decides *when* to check. Only the editor knows about
   // keystrokes still in WebKit, including changes made during a slow save.
@@ -24,7 +24,8 @@
   const changed=()=>persisted && (doc.project.files!==persisted.files ||
     doc.name!==persisted.active || (draft()?input.value:null)!==persisted.draft);
   async function request(message) {
-    const result=await bridge.postMessage({managed:message});
+    const reply=await bridge.postMessage({managed:message});
+    const result=typeof reply==='string' ? JSON.parse(reply) : reply;
     if (result.error) throw Error(result.error);
     return result;
   }
@@ -56,6 +57,7 @@
       for (const path of additions) created.add(path);
       for (const path of created) if (changes[path]===null) created.delete(path);
       persisted=next;
+      savedManifest=result.manifest;
       version=result.version;
       generation=result.generation;
       pending=result.pending;
@@ -254,8 +256,38 @@
   }
   async function post(url,source,r,previous,project,active) {
     const op=url.slice(1);
+    const current=op==='render' && r===revision;
+    // Only overlap an applied edit of one existing TeX file. Proposed
+    // dialog previews, drafts, structural changes and exports still wait.
+    if (current && previous && !writing && !failure && !boundary && !draft() &&
+        persisted.draft===null && project===doc.project && active===doc.name &&
+        active.endsWith('.tex') && source===doc.source && source===project.files[active] &&
+        source!==persisted.files[active] && Object.hasOwn(persisted.files,active)) {
+      const visible=Object.keys(project.files);
+      if (visible.length===Object.keys(persisted.files).length &&
+          visible.every(path=>path===active || project.files[path]===persisted.files[path])) {
+        const message={op,version,active,visible,previous,revision:r,changes:{[active]:source},
+                       additions:[],pairedSave:true,shiftMaps:true};
+        // A successful preview alone must never publish unsaved text. Drain
+        // both requests, including a late error from a superseded revision.
+        const [saved,page]=await Promise.allSettled([flush(),request(message)]);
+        if (saved.status==='rejected') throw saved.reason;
+        if (revision!==r) throw Error('Superseded page');
+        if (page.status==='rejected') throw page.reason;
+        const proof=page.value.pairedSave;
+        if (!proof || !savedManifest || proof.manifest!==savedManifest ||
+            proof.version!==version || version!==message.version+1 ||
+            persisted.active!==active || persisted.files[active]!==source || persisted.draft!==null)
+          throw Error('The saved project differs from this preview. Reopen the project.');
+        return {json:async()=>page.value};
+      }
+    }
     await flush();
+    // flush can save newer typing as well. Never reconstruct an obsolete
+    // page from a reverse delta. Proposed dialog previews have their own r.
+    if (current && revision!==r) throw Error('Superseded page');
     const message={op,version};
+    if (op==='render') message.shiftMaps=true;
     if (op!=='archive') {
       const visible=Object.keys(project.files);
       const changes=delta({...project.files,[active]:source});

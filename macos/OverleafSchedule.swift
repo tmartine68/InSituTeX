@@ -36,6 +36,14 @@ final class OverleafSchedule {
         var interval: TimeInterval = 600
         var due: TimeInterval = 0
         var completed: TimeInterval?
+        // Live status supplies Unix times. Keep the last successful contact
+        // even across quick project switches. Only a server Retry-After
+        // should constrain a deliberate Sync Now.
+        var lastSuccess: TimeInterval?
+        var workerDeadline: TimeInterval = 0
+        var automaticFloor: TimeInterval {
+            max(workerDeadline, lastSuccess.map { $0 + interval } ?? 0, backoff, retryUntil)
+        }
         var failures = 0
         var backoff: TimeInterval = 0
         var retryUntil: TimeInterval = 0
@@ -61,7 +69,8 @@ final class OverleafSchedule {
     // Call with the authoritative project settings on open and refresh.
     // Status changes, autosaves and other windows do not renew user activity.
     func configure(window: UUID, project: String, automatic: Bool, minutes: Int = 10,
-                   paused: Bool, blocked: Bool = false, retryUntil: TimeInterval? = nil) {
+                   paused: Bool, blocked: Bool = false, retryUntil: TimeInterval? = nil,
+                   lastSuccess: TimeInterval? = nil, nextAutomatic: TimeInterval? = nil) {
         let time = now()
         if windows[window]?.project != project {
             close(window: window)
@@ -69,7 +78,7 @@ final class OverleafSchedule {
             // forgotten once both conditions have cleared.
             let open = Set(windows.values.map(\.project))
             projects = projects.filter { id, state in
-                open.contains(id) || state.flight != nil || max(state.backoff, state.retryUntil) > time
+                open.contains(id) || state.flight != nil || state.automaticFloor > time
             }
             windows[window] = Window(project: project, activeAt: time)
         }
@@ -83,7 +92,16 @@ final class OverleafSchedule {
             // A stale window cannot shorten a retry instruction.
             state.retryUntil = max(state.retryUntil, retryUntil)
         }
+        if let lastSuccess, lastSuccess.isFinite {
+            state.lastSuccess = max(state.lastSuccess ?? lastSuccess, lastSuccess)
+        }
         let interval = TimeInterval(Self.minutes.contains(minutes) ? minutes : 10) * 60
+        // The worker omits its deadline while disabled. A new interval
+        // invalidates the old deadline, even when chosen while offline.
+        if interval != state.interval { state.workerDeadline = 0 }
+        if let nextAutomatic, nextAutomatic.isFinite {
+            state.workerDeadline = max(state.workerDeadline, nextAutomatic)
+        }
         if state.enabled && !previouslyEnabled {
             state.due = time + grace
         } else if interval != state.interval, let completed = state.completed {
@@ -101,7 +119,7 @@ final class OverleafSchedule {
         state.session = UUID()
         state.automatic = false
         state.completed = nil
-        if state.flight == nil && max(state.backoff, state.retryUntil) <= now() {
+        if state.flight == nil && state.automaticFloor <= now() {
             projects[project] = nil
         }
     }
@@ -141,11 +159,16 @@ final class OverleafSchedule {
         return limit
     }
 
+    func automaticEnabled(window: UUID) -> Bool {
+        guard let view = windows[window], let state = projects[view.project] else { return false }
+        return state.enabled
+    }
+
     func nextCheck(window: UUID) -> TimeInterval? {
         guard isOnline, !isSleeping, let view = windows[window],
               now() - view.activeAt < idleLimit,
               let state = projects[view.project], state.enabled, state.flight == nil else { return nil }
-        return max(state.due, state.retryUntil, state.backoff, nextAutomatic)
+        return max(state.due, state.automaticFloor, nextAutomatic)
     }
 
     // Eligibility covers visibility, focus and safe editor boundaries.
@@ -170,6 +193,11 @@ final class OverleafSchedule {
         guard let state = projects[attempt.project], state.flight == attempt else { return }
         state.flight = nil
         let time = now()
+        // A late receipt must still suppress a second automatic request
+        // if the same project has already reopened with an older snapshot.
+        if case .success = outcome, let lastSuccess = state.lastSuccess {
+            state.lastSuccess = max(time, lastSuccess)
+        }
         switch outcome {
         case .transient(let retryAfter):
             if let seconds = retryAfter, seconds.isFinite && seconds > 0 {

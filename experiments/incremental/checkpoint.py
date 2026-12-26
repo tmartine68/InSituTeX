@@ -13,7 +13,7 @@ from bibliography import auxiliary, bib_inputs, run_bibtex
 from bridge import CACHE_ROOT, ENGINES, LITERAL, format_cache
 from captions import caption_ranges
 from cells import scan_cells
-from prose import literals, style_environments, tagged_files
+from prose import literal_ranges, literals, style_environments, tagged_files
 
 BUILD = ENGINES/'project-txp'
 ENGINE = BUILD/'build/texpresso-xetex'
@@ -41,18 +41,81 @@ def supports(root, files):
             and not any(re.search(unsupported,s) for s in sources))
 
 
-def prose_edit(old, new, main, styles=frozenset()):
-    # Reuse is limited to one splice in a literal text run, never a
-    # structural edit. Offsets for actual checkpoint selection are bytes.
-    a = 0
-    while a<min(len(old),len(new)) and old[a]==new[a]:
-        a += 1
-    b,c = len(old),len(new)
-    while min(b,c)>a and old[b-1]==new[c-1]:
-        b -= 1
-        c -= 1
-    if not re.fullmatch(LITERAL+rb'*',old[a:b]+new[a:c]):
+def _page_break(joined, split):
+    """Match one plain paragraph or line break emitted by page-text.js."""
+    if not re.fullmatch(rb'[ \t\r\n]*',joined):
         return False
+    lines = re.findall(rb'\r\n?|\n',joined)
+    if len(lines)>2 or len(set(lines))>1:
+        return False
+    # At a paragraph end Return keeps the existing separator verbatim.
+    tail = joined if len(lines)==2 else b''
+    for nl in lines[:1] or (b'\n',b'\r\n',b'\r'):
+        if split in (nl+nl+tail,br'\\{}'+nl+tail):
+            return True
+    # A source paragraph joined by Backspace or Delete can be indented.
+    return joined in (b'',b' ') and bool(re.fullmatch(rb'[ \t]*(\r\n?|\n)[ \t]*\1[ \t]*',split))
+
+
+def _break_edit(old,new,a,b,c,main,styles):
+    # Restore the entire separator, including a shared CRLF or spaces
+    # stripped by the byte diff. No command, field or comment may be an edge.
+    while a and old[a-1] in b' \t\r\n':
+        a -= 1
+    while b<len(old) and old[b] in b' \t\r\n':
+        b += 1
+        c += 1
+    if not a or b==len(old) or not re.fullmatch(LITERAL+rb'{2}',old[a-1:a]+old[b:b+1]):
+        return False
+    before,after = old[a:b],new[a:c]
+    if not (_page_break(before,after) or _page_break(after,before)):
+        return False
+    # The parser indexes Unicode characters. The two candidate separators
+    # are ASCII and the prefix before them is byte-identical.
+    left = len(old[:a].decode())-1
+    def body_edges(raw,right):
+        found = False
+        for lo,hi,scope in literal_ranges(raw.decode(),main,False,styles,visual=True):
+            if lo>right:
+                break
+            if scope=='body':
+                if lo<=left<hi:
+                    found = True
+                if lo<=right<hi:
+                    return found
+        return False
+    return body_edges(old,left+1+len(before)) and body_edges(new,left+1+len(after))
+
+
+def _splice(old,new):
+    """The maximal common prefix, then the nonoverlapping common suffix."""
+    # Compare whole slices in C. Rechecking individual bytes in Python
+    # is expensive for a long chapter even if a single letter changed.
+    a = 0
+    high = min(len(old),len(new))
+    while a<high:
+        mid = (a+high+1)//2
+        if old[a:mid]==new[a:mid]:
+            a = mid
+        else:
+            high = mid-1
+    suffix = 0
+    high = min(len(old),len(new))-a
+    while suffix<high:
+        mid = (suffix+high+1)//2
+        if old[-mid:len(old)-suffix]==new[-mid:len(new)-suffix]:
+            suffix = mid
+        else:
+            high = mid-1
+    return a,len(old)-suffix,len(new)-suffix
+
+
+def prose_edit(old, new, main, styles=frozenset()):
+    # Accept one literal splice or a verified change of separator. Actual
+    # checkpoint selection still checks the consumed bytes of both passes.
+    a,b,c = _splice(old,new)
+    if not re.fullmatch(LITERAL+rb'*',old[a:b]+new[a:c]):
+        return _break_edit(old,new,a,b,c,main,styles)
     start = len(old[:a].decode())
     return any(lo<=start and start+b-a<=hi for lo,hi in literals(old.decode(),main,styles=styles))
 
@@ -150,8 +213,14 @@ class Chain:
         self.stack = []
         self.proc = self.sock = self.reader = None
         self.files = {}
+        # Keep the converter's subset names stable across edits. Do not
+        # change TeX's clock, or override an existing reproducible build.
+        self.pdf_epoch = os.environ.get('SOURCE_DATE_EPOCH',str(int(time.time())))
+        self.converter = None
+        self.standby = None
 
     def close(self):
+        self._stop_converters()
         if self.reader:
             self.reader.close()
         if self.sock:
@@ -229,10 +298,86 @@ class Chain:
         self.files = files
         return reused,elapsed
 
+    def _start_converter(self):
+        # The stock converter reads its full configuration and font maps
+        # before waiting on stdin. Keep each output separate and outside
+        # the TeX directory. No XDV input is supplied speculatively.
+        if self.standby:
+            return
+        with tempfile.NamedTemporaryFile(dir=self.folder.parent,delete=False) as out:
+            pending = Path(out.name)
+            try:
+                proc = subprocess.Popen(
+                    ['xdvipdfmx','-q','-z','0'],cwd=self.folder,
+                    stdin=subprocess.PIPE,stdout=out,stderr=subprocess.PIPE,
+                    env=dict(os.environ,SOURCE_DATE_EPOCH=self.pdf_epoch))
+            except OSError:
+                pending.unlink(missing_ok=True)
+                raise
+            if self.converter is None:
+                self.converter,self.pending_pdf = proc,pending
+            else:
+                self.standby = proc,pending
+
+    def _stop_converters(self):
+        # Both workers close the session on idle. If the parent dies, its
+        # private stdin pipes close and the waiting converters receive EOF.
+        while self.converter is not None:
+            self._advance_converter()
+
+    def _advance_converter(self):
+        if self.converter is not None:
+            with self.converter as proc:
+                if proc.poll() is None:
+                    proc.kill()
+            self.converter = None
+            self.pending_pdf.unlink(missing_ok=True)
+            if self.standby:
+                self.converter,self.pending_pdf = self.standby
+                self.standby = None
+
+    def _stream_pdf(self,xdv):
+        try:
+            if self.converter is None:
+                self._start_converter()
+            if self.converter.poll() is not None:
+                return False
+            self.converter.communicate(input=xdv.read_bytes(),timeout=20)
+            if self.converter.returncode:
+                return False
+            with self.pending_pdf.open('rb') as pdf:
+                if pdf.read(5)!=b'%PDF-':
+                    return False
+                pdf.seek(-32,os.SEEK_END)
+                if not pdf.read().rstrip().endswith(b'%%EOF'):
+                    return False
+            self.pending_pdf.replace(xdv.with_suffix('.pdf'))
+            return True
+        except OSError:
+            return False
+        finally:
+            self._advance_converter()
+
     def convert(self):
         stem = self.root[:-4]
-        subprocess.run(['xdvipdfmx','-q','-z','0','-o',stem+'.pdf',stem+'.xdv'],cwd=self.folder,
-                       stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=20,check=True)
+        xdv = self.folder/(stem+'.xdv')
+        # Bound the extra input buffer. Large jobs and converters without
+        # stdin support keep the original file-based conversion path.
+        stream = xdv.stat().st_size <= 32*1024*1024
+        if not stream:
+            self._stop_converters()
+        if not stream or not self._stream_pdf(xdv):
+            subprocess.run(['xdvipdfmx','-q','-z','0','-o',stem+'.pdf',stem+'.xdv'],
+                           cwd=self.folder,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                           env=dict(os.environ,SOURCE_DATE_EPOCH=self.pdf_epoch),timeout=20,check=True)
+        if stream:
+            try:
+                # Font startup can take longer than a single edit. Rotate
+                # two slots so startup overlaps two successive edits.
+                while self.standby is None:
+                    self._start_converter()
+            except OSError:
+                pass  # Speculation must never invalidate a successful render.
 
 
 class Session:
@@ -241,9 +386,13 @@ class Session:
         self.tmp = None
         self.chains = []
         self.before_picker = None
+        self.calibration = {}
+        self.page_cache = []
 
     def close(self):
         self.before_picker = None
+        self.calibration.clear()
+        self.page_cache.clear()
         for chain in self.chains:
             chain.close()
         self.chains.clear()
@@ -347,9 +496,11 @@ class Session:
                 self.seed = updated
             elif updated!=self.seed:
                 raise Restart('references or page numbers changed')
+            started = time.monotonic()
             job = worker.submit(diagnostic.convert)
             clean.convert()
             job.result()
+            stats['convertMs'] = round((time.monotonic()-started)*1000)
         # Retain only a source version one literal citation away. Further
         # checkbox changes at that same location can share the original.
         if kind in ('citation','after-cancel'):

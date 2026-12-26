@@ -14,9 +14,11 @@ struct OverleafScheduleTests {
                                              jitter: { [unowned self] in jitter })
         let window = UUID()
         func open(_ id: String = "paper", minutes: Int = 10, automatic: Bool = true,
-                  paused: Bool = false, blocked: Bool = false, retryUntil: TimeInterval? = nil) {
+                  paused: Bool = false, blocked: Bool = false, retryUntil: TimeInterval? = nil,
+                  lastSuccess: TimeInterval? = nil, nextAutomatic: TimeInterval? = nil) {
             schedule.configure(window: window, project: id, automatic: automatic, minutes: minutes,
-                               paused: paused, blocked: blocked, retryUntil: retryUntil)
+                               paused: paused, blocked: blocked, retryUntil: retryUntil,
+                               lastSuccess: lastSuccess, nextAutomatic: nextAutomatic)
         }
         func check(manual: Bool = false) -> OverleafSchedule.Attempt? {
             schedule.begin(window: window, manual: manual)
@@ -31,6 +33,9 @@ struct OverleafScheduleTests {
     static func main() {
         cadence()
         configure()
+        linkedProject()
+        workerDeadline()
+        lateCompletion()
         idle()
         sleepAndReconnect()
         windows()
@@ -39,7 +44,7 @@ struct OverleafScheduleTests {
         prolongedOutage()
         throttle()
         reviewAndPermissions()
-        print("Passed 10 Overleaf scheduling checks with a simulated clock.")
+        print("Passed 13 Overleaf scheduling checks with a simulated clock.")
     }
 
     // No local changes are needed to check for another author's edits.
@@ -88,6 +93,86 @@ struct OverleafScheduleTests {
         precondition(clock.next == clock.time + 5)
         clock.open(automatic: false)
         precondition(clock.next == nil)
+    }
+
+    // A live link already contacted the server. Enabling sync, switching
+    // documents or reconnecting must not request another copy immediately.
+    private static func linkedProject() {
+        let clock = Clock(), schedule = clock.schedule
+        let linked = clock.time
+        clock.open(automatic: false, lastSuccess: linked)
+        precondition(!schedule.automaticEnabled(window: clock.window) && clock.next == nil)
+        clock.open(minutes: 1, lastSuccess: linked)
+        precondition(schedule.automaticEnabled(window: clock.window) && clock.next == linked + 600)
+        clock.advance(120)
+        schedule.setSleeping(true)
+        schedule.setOnline(false)
+        schedule.setSleeping(false)
+        schedule.setOnline(true)
+        precondition(clock.next == linked + 600)
+        clock.open(paused: true)
+        precondition(!schedule.automaticEnabled(window: clock.window))
+        clock.open("notes", automatic: false)
+        clock.open(lastSuccess: linked - 3600)
+        precondition(clock.next == linked + 600)
+        clock.advance(479)
+        precondition(clock.check() == nil)
+        clock.advance(1)
+        schedule.finish(clock.check()!, .success)
+        clock.advance(60)
+        schedule.setSleeping(true)
+        schedule.setSleeping(false)
+        clock.open(automatic: false)
+        clock.open(lastSuccess: linked)
+        precondition(clock.next == linked + 1200)
+        clock.open(minutes: 30)
+        precondition(clock.next == linked + 2400)
+    }
+
+    // The worker remembers interrupted attempts across app launches. An
+    // early response gives a deadline, without claiming a successful sync
+    // or putting a server throttle on the manual command.
+    private static func workerDeadline() {
+        let clock = Clock()
+        let last = clock.time - 3600
+        clock.open(lastSuccess: last)
+        clock.advance(5)
+        let early = clock.check()!
+        let deadline = clock.time + 100
+        clock.open(lastSuccess: last, nextAutomatic: deadline)
+        clock.schedule.finish(early, .deferred)
+        clock.open(nextAutomatic: deadline - 50)
+        precondition(clock.next == deadline)
+        clock.open(minutes: 15, nextAutomatic: deadline + 300)
+        precondition(clock.next == deadline + 300)
+        clock.open(minutes: 10, automatic: false)
+        clock.open(minutes: 10, nextAutomatic: deadline)
+        precondition(clock.next == deadline)
+        clock.advance(99)
+        precondition(clock.check() == nil)
+        precondition(clock.schedule.retryUntil(window: clock.window) == nil)
+        clock.schedule.finish(clock.check(manual: true)!, .success)
+        clock.schedule.close(window: clock.window)
+        clock.open(lastSuccess: last, nextAutomatic: deadline)
+        precondition(clock.next == clock.time + 600)
+        clock.advance(600)
+        precondition(clock.check() != nil)
+    }
+
+    private static func lateCompletion() {
+        let clock = Clock()
+        let last = clock.time - 3600
+        clock.open(lastSuccess: last)
+        clock.advance(5)
+        let pending = clock.check()!
+        clock.open("notes", automatic: false)
+        clock.open(lastSuccess: last)
+        clock.advance(20)
+        precondition(clock.check() == nil)
+        clock.schedule.finish(pending, .success)
+        precondition(clock.next == clock.time + 600)
+        clock.advance(600)
+        precondition(clock.check() != nil)
     }
 
     private static func idle() {

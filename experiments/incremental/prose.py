@@ -12,6 +12,7 @@ from cells import Cell, ruled_cells, scan_cells
 from comments import comment_command, comment_frames, scan_comments, tag_comment
 from equations import units
 from figures import graphics_paths, resolve_graphic, scan_figures
+from page_cache import PageKeys
 from project_inputs import UNBRACED_INPUT, input_paths, uses_natmove
 
 # Only enter these literal text arguments. Skip other balanced groups,
@@ -154,6 +155,7 @@ def literal_ranges(source, main, include_citations, styles=frozenset(), *, visua
         if t.strip():
             previous = '' if m['literal'] or (author and t==r'\and') or m[1] in styles or t == r'\begin{document}' or t in {
                 r'\InSituTeXEndHeading',r'\PageTeXEndHeading',r'\maketitle',
+                r'\singlespacing',r'\onehalfspacing',r'\doublespacing',
                 r'\\',r'\newpage',r'\clearpage',r'\noindent',r'\par',r'\item',
                 r'\)',r'\]',r'\end{equation}',r'\end{equation*}',r'\end{figure}',r'\end{figure*}',
                 r'\end{table}',r'\end{table*}',
@@ -541,78 +543,129 @@ def align_page(actual,original):
     return original[:left]+[None]*(len(actual)-left-right)+original[len(original)-right:]
 
 
-def map_prose(records,output,tagged_output,pages):
+def page_runs(i, source, page, records, ids):
+    """Physical evidence only. Offsets and document-wide checks come later."""
+    runs,frames = defaultdict(list),{}
+    seen,blocked = set(),set()
+    actual = list(trace(page))
+    original = list(trace(source))
+    spans,blanks = defaultdict(list),{}
+    if ids:
+        clean_log,tag_log = source.get_bboxlog(),page.get_bboxlog()
+        blocked.update(n//2 for _,n,_ in markers(clean_log,ids))
+        objects,cells,figures = [],[],[]
+        for endpoint in markers(tag_log,ids):
+            record = records[endpoint[1]//2]
+            layer = figures if record.kind=='figures' else cells if record.cell else objects
+            layer.append(endpoint)
+        pairs = list(marked_pairs(objects,seen,blocked))
+        comments = [pair for pair in pairs if records[pair[0]].command]
+        if comments:
+            for key,frame,empty in comment_frames(comments,clean_log,tag_log):
+                frames[key] = frame
+                if empty:
+                    runs[key].append((i,'',frame))
+        marked_spans(pairs,records,blanks,spans)
+        if cells:
+            pairs = list(marked_pairs(cells,seen,blocked))
+            marked_spans(pairs,records,blanks,spans)
+            frames.update(ruled_cells(pairs,clean_log,tag_log))
+        if figures:
+            pairs = marked_pairs(figures,seen,blocked)
+            for key,box in figure_boxes(pairs,clean_log,tag_log,source):
+                runs[key].append((i,'',box))
+    blocked.update(g[0] for g in original)
+    aligned = len(original)==len(actual)
+    for g,h in zip(actual,align_page(actual,original)):
+        color,code,seq = g[0],g[1],g[-1]
+        keys = spans.get(seq,[])
+        if color in records:
+            keys = [*keys,color]
+        if not keys and not blanks:
+            continue
+        if h is None or not same_glyph(g,h):
+            blocked.update(keys)
+            aligned = False
+            continue
+        for key in keys:
+            # A split fi/ffi trace has one ink box, then one
+            # or more zero-width components at its origin.
+            # Verify the full cluster, exposing only its edges.
+            if key==color and h[2]==-1 and h[5][0]==h[5][2] and runs[key]:
+                pg,prev,box = runs[key][-1]
+                cluster = unicodedata.normalize('NFKC',prev+chr(code))
+                if pg==i and box[:2]==h[5][:2] and cluster in LIGATURES:
+                    runs[key][-1] = (pg,cluster,box)
+                    continue
+            runs[key].append((i,chr(code),h[5]))
+    # Empty cells need coincident markers plus either four
+    # verified rules or matching text geometry across the page.
+    for key,(x,y) in blanks.items():
+        if aligned or key in frames:
+            runs[key].append((i,'',(x-4,y-8,x+4,y+2)))
+    return runs,frames,seen,blocked
+
+
+def run_hits(color, record, glyphs, cache, prior):
+    if not cache:
+        return verified_hits(record,glyphs)
+    # A run can cross page boundaries. Only a complete match including
+    # physical page numbers, cluster text and boxes can reuse verification.
+    saved = prior.verified.get(color) if prior else None
+    if not saved or saved[0].text!=record.text or saved[1]!=glyphs:
+        saved = record,glyphs,verified_hits(record,glyphs)
+    cache.verified[color] = saved
+    original,_,hits = saved
+    delta = record.start-original.start
+    if not delta and original.name==record.name and original.body==record.body:
+        return hits
+    moved = []
+    for i,hit in hits:
+        new = hit.copy()
+        new[0] += delta
+        new[5:7] = record.name,int(record.body)
+        if len(new)>7:
+            new[7] += delta
+        moved.append((i,new))
+    return moved
+
+
+def map_prose(records,output,tagged_output,pages,cache=None,prior=None,stats=None):
     if not records:
         return
-    # Verify physical glyph index, font, glyph ID and position. A repeated
-    # expansion fails the whole-run check. Only clean geometry is editable.
-    with pymupdf.open(output) as clean:
-        runs = defaultdict(list)
-        frames = {}
-        blocked = set()
-        ids = {key for key in records if isinstance(key,int)}
-        seen = set()
-        with pymupdf.open(tagged_output) as tagged:
-            if len(tagged)!=len(clean):
-                return
-            for i,page in enumerate(tagged):
-                actual = list(trace(page))
-                source = clean[i]
-                original = list(trace(source))
-                spans,blanks = defaultdict(list),{}
-                if ids:
-                    clean_log,tag_log = source.get_bboxlog(),page.get_bboxlog()
-                    blocked.update(n//2 for _,n,_ in markers(clean_log,ids))
-                    objects,cells,figures = [],[],[]
-                    for endpoint in markers(tag_log,ids):
-                        record = records[endpoint[1]//2]
-                        layer = figures if record.kind=='figures' else cells if record.cell else objects
-                        layer.append(endpoint)
-                    pairs = list(marked_pairs(objects,seen,blocked))
-                    comments = [pair for pair in pairs if records[pair[0]].command]
-                    if comments:
-                        for key,frame,empty in comment_frames(comments,clean_log,tag_log):
-                            frames[key] = frame
-                            if empty:
-                                runs[key].append((i,'',frame))
-                    marked_spans(pairs,records,blanks,spans)
-                    if cells:
-                        pairs = list(marked_pairs(cells,seen,blocked))
-                        marked_spans(pairs,records,blanks,spans)
-                        frames.update(ruled_cells(pairs,clean_log,tag_log))
-                    if figures:
-                        pairs = marked_pairs(figures,seen,blocked)
-                        for key,box in figure_boxes(pairs,clean_log,tag_log,source):
-                            runs[key].append((i,'',box))
-                blocked.update(g[0] for g in original)
-                aligned = len(original)==len(actual)
-                for g,h in zip(actual,align_page(actual,original)):
-                    color,code,seq = g[0],g[1],g[-1]
-                    keys = spans.get(seq,[])
-                    if color in records:
-                        keys = [*keys,color]
-                    if not keys and not blanks:
-                        continue
-                    if h is None or not same_glyph(g,h):
-                        blocked.update(keys)
-                        aligned = False
-                        continue
-                    for key in keys:
-                        # A split fi/ffi trace has one ink box, then one
-                        # or more zero-width components at its origin.
-                        # Verify the full cluster, exposing only its edges.
-                        if key==color and h[2]==-1 and h[5][0]==h[5][2] and runs[key]:
-                            pg,prev,box = runs[key][-1]
-                            cluster = unicodedata.normalize('NFKC',prev+chr(code))
-                            if pg==i and box[:2]==h[5][:2] and cluster in LIGATURES:
-                                runs[key][-1] = (pg,cluster,box)
-                                continue
-                        runs[key].append((i,chr(code),h[5]))
-                # Empty cells need coincident markers plus either four
-                # verified rules or matching text geometry across the page.
-                for key,(x,y) in blanks.items():
-                    if aligned or key in frames:
-                        runs[key].append((i,'',(x-4,y-8,x+4,y+2)))
+    runs = defaultdict(list)
+    frames = {}
+    blocked,seen = set(),set()
+    ids = {key for key in records if isinstance(key,int)}
+    if cache:
+        # page_runs consults the tag set, marker layer and empty-cell
+        # status. Text, file identities and offsets are bound afresh below.
+        cache.schema = {k:(v.kind,bool(v.cell),v.start==v.end,bool(v.command))
+                        if k in ids else None for k,v in records.items()}
+    with pymupdf.open(output) as clean, pymupdf.open(tagged_output) as tagged:
+        if len(tagged)!=len(clean):
+            return
+        keys = PageKeys(tagged) if cache else None
+        compatible = [r for r in prior if cache.schema==r.schema] if cache else []
+        for i,page in enumerate(tagged):
+            key = keys.key(page) if keys and cache.keys[i] else None
+            identity = (i,cache.keys[i],key) if key else None
+            result = next((r.traces[identity] for r in compatible if identity in r.traces),None)
+            if result is None:
+                result = page_runs(i,clean[i],page,records,ids)
+            else:
+                stats['reusedTraces'] += 1
+            if key:
+                cache.traces[identity] = result
+            local,boxes,endpoints,invalid = result
+            # Repeated expansions, duplicate endpoints and color collisions
+            # anywhere in the document must still invalidate the entire run.
+            blocked.update(n//2 for n in seen.intersection(endpoints))
+            seen.update(endpoints)
+            blocked.update(invalid)
+            frames.update(boxes)
+            for color,glyphs in local.items():
+                runs[color].extend(glyphs)
     for color,glyphs in runs.items():
         if color in blocked:
             continue
@@ -622,5 +675,5 @@ def map_prose(records,output,tagged_output,pages):
             bounds = (0,0,page['width'],page['height']) if record.command else None
             page[record.kind].extend(marked_boxes(record,glyphs,frames.get(color),bounds))
         else:
-            for i,hit in verified_hits(records[color],glyphs):
+            for i,hit in run_hits(color,records[color],glyphs,cache,prior[0] if prior else None):
                 pages[i]['hits'].append(hit)

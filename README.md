@@ -8,8 +8,9 @@ alongside the page. Both views edit the same ordinary `.tex` files.
 
 In Situ TeX is an experimental macOS word processor. It runs locally in its
 own window using AppKit, WebKit and a TeX engine. Editing local files needs
-no account. Version 1.8 adds optional [manual Overleaf sync](docs/OVERLEAF_PROJECTS.md),
-Find and Replace, nested project folders and automatic Page Width zoom.
+no account. Version 1.9 speeds up typing, adds paragraph editing on the
+page and offers [automatic Overleaf sync](docs/OVERLEAF_PROJECTS.md)
+for projects you choose.
 
 > **Use trusted files and keep a backup.** TeX can execute code. Compilation
 > runs with your local permissions. Keep the editor service on loopback and
@@ -17,7 +18,7 @@ Find and Replace, nested project folders and automatic Page Width zoom.
 
 ## Download for Mac
 
-[**Download In Situ TeX 1.8.0 for Apple Silicon**](https://github.com/tmartine68/InSituTeX/releases/download/v1.8.0/InSituTeX-1.8.0-macOS-arm64.dmg)
+[**Download In Situ TeX 1.9.0 for Apple Silicon**](https://github.com/tmartine68/InSituTeX/releases/download/v1.9.0/InSituTeX-1.9.0-macOS-arm64.dmg)
 · [All releases and source downloads](https://github.com/tmartine68/InSituTeX/releases)
 
 1. Use an Apple Silicon Mac with macOS 26 or later and a full
@@ -28,7 +29,7 @@ Find and Replace, nested project folders and automatic Page Width zoom.
    Local editing works without Homebrew, Xcode or a copy of this repository.
    Optional Overleaf sync requires Git from Apple's Command Line Tools or Xcode.
 
-The 1.8.0 app and disk image are signed with Developer ID and notarized by
+The 1.9.0 app and disk image are signed with Developer ID and notarized by
 Apple. macOS may still ask you to confirm the first launch of a downloaded
 app. The release includes SHA-256 checksums and corresponding source.
 
@@ -55,7 +56,7 @@ folder when prompted. Chapters, bibliographies, local styles, classes
 and figures can live in subfolders. The editor preserves their relative
 paths when saving a ZIP. Use simple, literal filenames in LaTeX commands.
 
-## Manual Overleaf sync (experimental)
+## Overleaf sync (experimental)
 
 Start with a duplicate of a trusted paper. **Git updates can move or remove
 Overleaf review comments and tracked changes.** You'll need Git access to
@@ -69,8 +70,21 @@ that project, an Overleaf Git token and Apple's Command Line Tools or Xcode.
    send requires approval for that project. Use **Review Changes…** to
    resolve conflicts, then sync again.
 
-Sync runs only on request. See the [Overleaf guide](docs/OVERLEAF_PROJECTS.md)
-for setup, local copies, backups and limitations.
+**Automatic sync is off by default**, including for projects saved in 1.8.
+Choose **Overleaf → Automatic Sync** to set an interval for the open project.
+This authorizes sending saved edits, including any already waiting on your Mac.
+Review incoming files with **Sync Now** before applying them locally.
+Enable this only if your agreement permits scheduled Git access. See the
+[Overleaf guide](docs/OVERLEAF_PROJECTS.md) for timing, incoming file
+review, local copies and backups.
+
+The app shows provisional text while TeX updates the page. **Incremental**
+in the status bar means the editor reused earlier work.
+
+Opening a paper includes a check against a fresh XeLaTeX build. The first
+render can take longer. After five minutes of inactivity the app releases
+the saved typesetting state. Complex changes and unsupported templates
+use a full build. PDF export always compiles the LaTeX files independently.
 
 ## Find or change the typesetting tools
 
@@ -153,7 +167,7 @@ bash macos/build.sh
 open ".local/In Situ TeX.app"
 ```
 
-For the manual Overleaf client, use `bash macos/build.sh --overleaf` and
+For the Overleaf client, use `bash macos/build.sh --overleaf` and
 open `.local/overleaf/In Situ TeX Overleaf.app`. The default source build
 uses simulated projects. See the [release build instructions](macos/release/README.md)
 to build a self-contained Mac app.
@@ -211,6 +225,25 @@ remains exactly that in the source. Typing `50% & $5` saves
 `50\% \& \$5`. A brief notice appears when the editor escapes a symbol.
 You can copy the printed text or delete a symbol in one step.
 
+Put the cursor in ordinary body text on the page.
+
+- Press **Return** once to start a paragraph. This inserts a blank line
+  in the active LaTeX file, even at a line wrap in the middle of a sentence.
+- Press **Shift+Return** to start a line in the same paragraph. The
+  source uses `\\{}` so LaTeX cannot mistake the next character for an
+  option on the break.
+- Press **Backspace** at the start of the new paragraph or line to
+  rejoin it. Immediately after a split this restores the original spaces
+  or rejoins a split word exactly. **⌘Z** also undoes the edit.
+- Press **Forward Delete** (**Fn+Delete** on a MacBook) at the end of a
+  paragraph to join it with the next one. The cursor stays at the end
+  of the first paragraph, before any space added between the words.
+
+An empty paragraph or line shows a small **¶** or **↵** at the cursor
+until you type. These marks never appear in the document. The shortcuts
+only split and join verified body text in the same file. Use **LaTeX
+source** for a break inside a heading, table cell or other special field.
+
 Use **Equation** for math and **LaTeX source** to enter commands directly.
 In LaTeX, `\(` and `\)` delimit inline math. A character that the current
 font cannot display may have no editable position on the page.
@@ -230,6 +263,14 @@ before `\begin{document}` in the main file.
 \usepackage{setspace}
 \doublespacing
 ```
+
+For ACS papers that use `\documentclass{achemso}`, In Situ TeX applies
+the preset after the class loads `setspace` and resets spacing
+when the document starts. An older preset that the class overrides appears
+as **Default**. Choose the spacing you want, even if you chose it before.
+In Situ TeX puts one command just after `\begin{document}` and removes
+the superseded preamble preset in the same undoable edit. Opening a paper
+leaves its source untouched.
 
 The control reads standard global presets from the source, including
 when you reopen a file or apply a manual edit. **Default** removes the
@@ -266,6 +307,17 @@ may require source editing.
 - Single-file editing uses a modified TeXpresso engine. Multi-file editing
   checks its incremental output against a clean XeLaTeX rendering before
   reusing compiler state. Some changes require a full build.
+- Hover over **Incremental** to see how long
+  TeX, PDF conversion, page rendering and source mapping took. These
+  timings exclude saving and drawing the result in the window. An edit
+  can change a shared font or reflow later pages. In that case the editor
+  may need to process more pages than the one you edited.
+- The first project keystroke starts rendering immediately. If you type
+  faster than pages can update, the editor groups subsequent keystrokes.
+  For an ordinary edit to one existing chapter in a managed project,
+  local saving runs alongside typesetting. The editor checks the saved
+  project version and file contents before showing the finished page.
+  Overleaf sync continues on its own schedule.
 - In Situ TeX supports up to **100 typeset pages** for single-file and
   multi-file documents. Unusual macros, generated text
   and complex layouts may require source editing. Verify the final PDF

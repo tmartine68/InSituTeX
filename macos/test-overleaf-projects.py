@@ -1,4 +1,4 @@
-"""Exercise the manual Mac project picker with two disposable local Git peers."""
+"""Exercise Mac project selection, manual and scheduled sends with two local Git peers."""
 import os
 from pathlib import Path
 import re

@@ -1,0 +1,31 @@
+{
+  "device": "Apple Silicon M4 Pro",
+  "macOS": "27.2.1",
+  "date": "2026-12-25",
+  "baseline": "168acee",
+  "test": "INSITUTEX_LATENCY_TEST=1 .venv/bin/python -B macos/test-overleaf-projects.py",
+  "fixture": "Disconnected synthetic 21-page ACS project in the native WebKit test app, one included chapter, inline note, BibTeX and 1.5 spacing.",
+  "measurement": "Times in ms from dispatch to the second animation frame. Feedback uses provisional ink. Settled is measured from the last key after the exact layout. Requests are [start,end] offsets from first key including local save. The burst has ten characters at nominal 190 ms intervals.",
+  "before": [
+    {"label":"insert","feedbackMs":50,"settledMs":1900,"totalMs":1900,"pages":21,"updated":7,"backendMs":1390,"checkpoint":false,"texMs":null,"prefix":null,"requests":[[163,1762]]},
+    {"label":"erase","feedbackMs":50,"settledMs":1892,"totalMs":1892,"pages":21,"updated":7,"backendMs":1400,"checkpoint":false,"texMs":null,"prefix":null,"requests":[[162,1766]]},
+    {"label":"insert","feedbackMs":33,"settledMs":1891,"totalMs":1891,"pages":21,"updated":7,"backendMs":1398,"checkpoint":false,"texMs":null,"prefix":null,"requests":[[162,1760]]},
+    {"label":"erase","feedbackMs":49,"settledMs":1887,"totalMs":1887,"pages":21,"updated":7,"backendMs":1393,"checkpoint":false,"texMs":null,"prefix":null,"requests":[[162,1755]]},
+    {"label":"insert","feedbackMs":50,"settledMs":1892,"totalMs":1892,"pages":21,"updated":7,"backendMs":1406,"checkpoint":false,"texMs":null,"prefix":null,"requests":[[163,1765]]},
+    {"label":"erase","feedbackMs":50,"settledMs":1833,"totalMs":1833,"pages":21,"updated":7,"backendMs":1349,"checkpoint":false,"texMs":null,"prefix":null,"requests":[[162,1712]]},
+    {"label":"split","feedbackMs":null,"settledMs":1707,"totalMs":1707,"pages":21,"updated":7,"backendMs":1365,"checkpoint":false,"texMs":null,"prefix":null,"requests":[[2,1566]]},
+    {"label":"join","feedbackMs":null,"settledMs":1692,"totalMs":1692,"pages":21,"updated":7,"backendMs":1363,"checkpoint":false,"texMs":null,"prefix":null,"requests":[[1,1564]]},
+    {"label":"burst","feedbackMs":50,"settledMs":1756,"totalMs":3474,"pages":21,"updated":7,"backendMs":1362,"checkpoint":false,"texMs":null,"prefix":null,"requests":[[163,1773],[1774,3319]]}
+  ],
+  "after": [
+    {"label":"insert","feedbackMs":50,"settledMs":942,"totalMs":942,"pages":21,"updated":7,"backendMs":527,"checkpoint":true,"texMs":17,"prefix":12,"requests":[[222,807]]},
+    {"label":"erase","feedbackMs":50,"settledMs":883,"totalMs":883,"pages":21,"updated":7,"backendMs":469,"checkpoint":true,"texMs":17,"prefix":12,"requests":[[222,753]]},
+    {"label":"insert","feedbackMs":50,"settledMs":875,"totalMs":875,"pages":21,"updated":7,"backendMs":471,"checkpoint":true,"texMs":18,"prefix":12,"requests":[[223,745]]},
+    {"label":"erase","feedbackMs":34,"settledMs":942,"totalMs":942,"pages":21,"updated":7,"backendMs":530,"checkpoint":true,"texMs":17,"prefix":12,"requests":[[222,809]]},
+    {"label":"insert","feedbackMs":49,"settledMs":875,"totalMs":875,"pages":21,"updated":7,"backendMs":468,"checkpoint":true,"texMs":17,"prefix":12,"requests":[[222,745]]},
+    {"label":"erase","feedbackMs":50,"settledMs":874,"totalMs":874,"pages":21,"updated":7,"backendMs":480,"checkpoint":true,"texMs":21,"prefix":12,"requests":[[222,750]]},
+    {"label":"split","feedbackMs":null,"settledMs":758,"totalMs":758,"pages":21,"updated":7,"backendMs":523,"checkpoint":true,"texMs":18,"prefix":12,"requests":[[1,619]]},
+    {"label":"join","feedbackMs":null,"settledMs":700,"totalMs":700,"pages":21,"updated":7,"backendMs":471,"checkpoint":true,"texMs":17,"prefix":12,"requests":[[2,568]]},
+    {"label":"burst","feedbackMs":50,"settledMs":951,"totalMs":2667,"pages":21,"updated":7,"backendMs":532,"checkpoint":true,"texMs":26,"prefix":12,"requests":[[1937,2504]]}
+  ]
+}

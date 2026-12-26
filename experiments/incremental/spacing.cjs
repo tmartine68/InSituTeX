@@ -80,15 +80,8 @@ async function exercise(browser) {
         assert.deepEqual(project?execFileSync('unzip',['-p',path,name]):fs.readFileSync(path),Buffer.from(text),name);
       return path;
     };
-    await open(files);
-    assert.equal(await spacing.inputValue(),'original');
-    const original=await page.getAttribute('.page img','src');
-    if (project) await hit(files[file],'shifts').click({position:{x:1,y:4}});
-    const gaps={}, points={original:13.2,'1':12,'1.5':15,'2':20};
-    for (const value of ['original','1','1.5','2']) {
-      if (value!=='original') await choose(value);
-      const root=expected(value), source=project?files[file]:root;
-      assert.equal(await page.textContent('#filename'),value==='original'?'main.tex':'main.tex •');
+    const checkLayout=async (root,points)=>{
+      const source=project?files[file]:root;
       assert.equal(await page.inputValue('#source'),source.replaceAll('\r\n','\n'));
       if (project) assert.equal(await page.inputValue('#projectFile'),file);
       const a=await hit(source,'Mild').boundingBox(), b=await hit(source,'Major').boundingBox();
@@ -98,9 +91,21 @@ async function exercise(browser) {
       const pdf=Number(execFileSync('.venv/bin/python',['-c',
         "import pymupdf,sys\nwith pymupdf.open(sys.argv[1]) as doc:\n    tops={w[4]:w[1] for w in doc[0].get_text('words')}\n    print(tops['Major']-tops['Mild'])",
         exported],{encoding:'utf8'}));
-      assert(Math.abs(gap-pdf)<0.25 && Math.abs(gap-points[value])<0.25,value+' spacing mismatch');
-      gaps[value]=gap;
+      assert(Math.abs(gap-pdf)<0.25 && Math.abs(gap-points)<0.25,
+        'Expected '+points+' pt spacing, got '+gap+' on the page and '+pdf+' in the PDF');
       const saved=await verifySave(root);
+      return {gap,saved,exported};
+    };
+    await open(files);
+    assert.equal(await spacing.inputValue(),'original');
+    const original=await page.getAttribute('.page img','src');
+    if (project) await hit(files[file],'shifts').click({position:{x:1,y:4}});
+    const gaps={}, points={original:13.2,'1':12,'1.5':15,'2':20};
+    for (const value of ['original','1','1.5','2']) {
+      if (value!=='original') await choose(value);
+      assert.equal(await page.textContent('#filename'),value==='original'?'main.tex':'main.tex •');
+      const {gap,saved,exported}=await checkLayout(expected(value),points[value]);
+      gaps[value]=gap;
       if (value!=='original') independent(saved,exported,project);
     }
     const doubled=project?files[file]:expected('2');
@@ -129,6 +134,34 @@ async function exercise(browser) {
     await choose('original');
     await verifySave(main.replace(begin,pkg+nl+begin));
     console.log('PASS spacing, independent PDF, exact source, undo/redo, reopen and manual edits', file, gaps);
+
+    if (project) {
+      // achemso resets spacing at begin-document. The old preamble command
+      // must move in the same undo step as the user's first new preset.
+      const acs='\\documentclass[journal=jctcce,manuscript=article,layout=onecolumn]{achemso}\r\n'+
+        '\\title{Example}\r\n\\author{A. Author}\r\n\\affiliation{Example Lab}\r\n\\email{a@example.org}\r\n'+
+        pkg+'\r\n'+begin+'\r\n\\input{part}\r\n\\end{document}\r\n';
+      const legacy=acs.replace(begin,cmd['1']+'\r\n'+begin);
+      const preset=value=>acs.replace(begin,begin+'\r\n'+cmd[value]);
+      await open({...files,'main.tex':legacy});
+      assert.equal(await spacing.inputValue(),'original');
+      await hit(files[file],'shifts').click({position:{x:1,y:4}});
+      await checkLayout(legacy,24);
+      await choose('1');
+      const {saved,exported}=await checkLayout(preset('1'),14.5);
+      independent(saved,exported,true);
+      await history('undo','original');
+      await verifySave(legacy);
+      await history('redo','1');
+      await verifySave(preset('1'));
+      await choose('1.5');
+      await checkLayout(preset('1.5'),18);
+      await choose('original');
+      await checkLayout(acs,24);
+      await choose('2');
+      await checkLayout(preset('2'),24);
+      console.log('PASS ACS preamble migration, active chapter, undo/redo, Default, exact ZIP and PDF spacing');
+    }
   }
   const prose='Water flows along the river through the valley. '.repeat(120);
   const long=head+prose+'Middle passage. '+prose+'\n\\end{document}\n';

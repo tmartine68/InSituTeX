@@ -35,7 +35,7 @@ Beta words.
         return result
 
     def check_gap(self,page,source,gap):
-        tops = {h[0]:h[2] for h in page['hits'] if len(h)==5 or h[5]=='main.tex'}
+        tops = {h[0]:h[2] for h in page['hits'] if len(h)==5 or h[5] in (None,'main.tex')}
         a,b = [units(source[:source.index(w)]) for w in ('Alpha','Beta')]
         self.assertAlmostEqual(tops[b]-tops[a],gap*72/72.27,delta=.1)
 

@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
 import pymupdf
@@ -19,7 +19,7 @@ from project_inputs import dependencies, render_inputs
 from project_paths import UnsafeProject
 import project_store
 from project_store import StaleVersion, Store
-from project_worker import from_snapshot, request
+from project_worker import _render_reply, from_snapshot, request, serve
 
 
 MAIN, FIRST, LAST = "main.tex", "chapters/a.tex", "appendix/a.tex"
@@ -51,6 +51,80 @@ class Worker(unittest.TestCase):
     def render(self, op="render", **fields):
         args = dict(version=1, revision=5, changes={}, active=FIRST, visible=[MAIN, FIRST])
         return self.call(op, **{**args, **fields})
+
+    def previews(self, *commands):
+        path = Path(__file__).with_name("project_worker.py").resolve()
+        scratch = self.folder / "scratch"
+        scratch.mkdir(exist_ok=True)
+        payload = b"".join((m if isinstance(m, bytes) else json.dumps(m).encode()) + b"\n"
+                           for m in commands)
+        proc = subprocess.run([sys.executable, "-EsB", path, "--store", self.store.directory,
+                               "serve", self.pid], cwd=self.folder, input=payload,
+                              env={**os.environ, "TMPDIR": str(scratch)}, capture_output=True,
+                              check=True, timeout=90)
+        stream = BytesIO(proc.stdout)
+        replies = []
+        for _ in commands:
+            header = stream.readline()
+            self.assertRegex(header, rb"^[0-9]+\n$")
+            body = stream.read(int(header))
+            self.assertEqual(len(body), int(header))
+            replies.append(json.loads(body.decode()))
+        self.assertEqual(stream.read(), b"")
+        self.assertFalse(list(scratch.glob("pagetex-resume-*")))
+        return replies
+
+    def test_preview_pipe_resumes_only_verified_edits_and_releases_on_eof(self):
+        from checkpoint import ENGINE
+        initial = dict(op="render", version=1, revision=1, changes={}, active=FIRST, visible=[MAIN])
+        changes = {FIRST: "First measured signal increased.\r\n"}
+        edit = dict(initial, revision=2, changes=changes)
+        first, updated, lost, cold = self.previews(initial, edit, dict(edit, version=8), initial)
+        for result in (first, updated, cold):
+            self.assertNotIn("error", result)
+        self.assertIn("error", lost)
+        self.assertIsNone(first["checkpoint"])
+        self.assertIsNone(cold["checkpoint"])
+        if ENGINE.is_file():
+            self.assertEqual(updated["checkpoint"]["passes"], 1)
+        self.assertEqual(updated["revision"], 2)
+        self.assertEqual(updated["extra"], changes)
+        self.assertEqual(updated["pages"], self.render(changes=changes)["pages"])
+        self.assertEqual(first["pages"], cold["pages"])
+        self.assertEqual(self.store.read(self.pid).files, PAPER)
+
+    def test_preview_pipe_rejects_writes_unsafe_inputs_and_untrusted_projects(self):
+        valid = dict(op="render", version=1, revision=2, changes={}, active=FIRST, visible=[MAIN])
+        commands = [dict(valid, op=op, changes={FIRST: "No write."}, additions=[], draft=None)
+                    for op in ("open", "save", "trust", "archive", "pdf")]
+        commands.extend([b"{", b"[]", dict(valid, changes={FIRST: r"\input{../other}"}),
+                         dict(valid, version=3), dict(valid, visible=["te🧪st.tex", "../bad"])])
+        for reply in self.previews(*commands):
+            self.assertEqual(set(reply), {"error"})
+        self.assertEqual(self.store.read(self.pid).files, PAPER)
+        other = self.pid
+        self.pid = self.store.create(PAPER).project_id
+        rejected, = self.previews(dict(valid, project_id=other))
+        self.assertIn("trust", rejected["error"])
+
+    def test_preview_pipe_drops_idle_checkpoints_and_closes_on_broken_pipe(self):
+        reader = Mock()
+        reader.read1.side_effect = [b'{"op":"ren', b'der"}\n', b'{"op":"render"}\n']
+        writer = Mock()
+        writer.flush.side_effect = [None, BrokenPipeError()]
+        ready = ([reader], [], [])
+        with (patch("checkpoint.Session") as session, patch("project_worker.request") as render,
+              patch("project_worker.select.select", side_effect=[ready, ready, ([], [], []), ready]) as wait):
+            session.return_value.tmp = object()
+            render.return_value = {"extra": {"demo.tex": "first 🔬"}}
+            with self.assertRaises(BrokenPipeError):
+                serve(self.store, self.pid, reader, writer)
+            self.assertEqual(render.call_count, 2)
+            self.assertEqual(wait.call_args_list[2].args[-1], 300)
+            self.assertEqual(session.return_value.close.call_count, 2)  # Idle, then disconnect.
+            header, body = [c.args[0] for c in writer.write.call_args_list[:2]]
+            self.assertEqual(int(header), len(body))
+            self.assertEqual(json.loads(body), render.return_value)
 
     @unittest.skipUnless(sys.platform == "darwin" and os.access("/Library/TeX/texbin/xelatex", os.X_OK),
                          "Requires MacTeX")
@@ -196,6 +270,19 @@ class Worker(unittest.TestCase):
             self.render(op="pdf")
         with self.assertRaises(UnsafeProject):
             self.call("open")
+
+    def test_save_during_preview_protects_pages_but_retains_the_compiler_only_for_local_typing(self):
+        for name,external in [(FIRST,False),(LAST,False),(FIRST,True)]:
+            pid = self.store.create(PAPER,trusted=True).project_id
+            def race(*args, **kwargs):
+                self.store.save(pid,1,{name:b"More text."},active=FIRST,draft=None,external=external)
+                return {"pages": ["obsolete"]}
+            session = Mock()
+            message = dict(op="render",version=1,revision=1,active=FIRST,visible=[MAIN,FIRST],changes={})
+            with patch("project.render_project", race):
+                reply = _render_reply(self.store,pid,json.dumps(message).encode(),session)
+            self.assertEqual(set(json.loads(reply)), {"error"})
+            self.assertEqual(session.close.called,external or name!=FIRST)
 
     def test_broken_dependency_is_saved_and_recoverable_without_render(self):
         source = r"\input{../unavailable}"

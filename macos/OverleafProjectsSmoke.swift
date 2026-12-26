@@ -2,7 +2,7 @@
 import AppKit
 import WebKit
 
-// The manual menus and secure prompts run against two local Git fixtures.
+// The live menus and secure prompts run against two local Git fixtures.
 // The smoke build substitutes an in-memory Keychain and the offline worker.
 @MainActor func checkOverleafProjects(_ editor: Editor) async throws {
     guard editorPort == 18772, let directory = ProcessInfo.processInfo.environment["INSITUTEX_TEST_STORE"],
@@ -13,6 +13,7 @@ import WebKit
     let ids = ["0123456789abcdef01234567", "0123456789abcdef01234568"]
     let names = ["Catalysis", "Spectroscopy"]
     var target = 0, trusts = 0, credentials = 0, closes = 0, warnings = 0, picks = 0
+    var consents = 0
     var problem: String?
     sync.panels.testResponse = { alert in
         let views = (alert.accessoryView as? NSStackView)?.arrangedSubviews ?? []
@@ -48,6 +49,16 @@ import WebKit
         } else if title.hasPrefix("Changes are waiting") {
             closes += 1
             return .alertSecondButtonReturn // Keep this edit local across the switch.
+        } else if title.hasPrefix("Enable automatic sync") {
+            guard let checkbox = views.first as? NSButton, checkbox.state == .off,
+                  alert.buttons.first?.isEnabled == false, alert.informativeText.contains(ids[target]),
+                  alert.informativeText.contains("tracked changes") else {
+                problem = "Missing automatic consent or project warning"
+                return .alertSecondButtonReturn
+            }
+            consents += 1
+            if consents == 1 { return .alertSecondButtonReturn }
+            checkbox.performClick(nil)
         } else if title.hasPrefix("Allow sending") {
             if !alert.informativeText.contains("tracked changes") { problem = "Missing review warning" }
             warnings += 1
@@ -74,9 +85,19 @@ import WebKit
         throw LaunchError("Timed out at \(condition) (\(editor.window.subtitle))")
     }
     func menu(_ name: String) throws -> NSMenu {
-        guard let group = NSApp.mainMenu?.item(withTitle: name)?.submenu else { throw LaunchError("Missing " + name) }
+        let parent: NSMenu?
+        switch name {
+        case "Automatic Sync": parent = try menu("Overleaf")
+        case "Line Spacing": parent = try menu("View")
+        default: parent = NSApp.mainMenu
+        }
+        guard let group = parent?.item(withTitle: name)?.submenu else { throw LaunchError("Missing " + name) }
         group.update()
         return group
+    }
+    func scheduleIs(_ expected: String) throws {
+        let options = try menu("Automatic Sync")
+        try require(options.items.filter { $0.state == .on }.map(\.title) == [expected], "schedule " + expected)
     }
     func choose(_ title: String, _ name: String = "Overleaf", wait condition: String) async throws {
         let group = try menu(name)
@@ -104,12 +125,16 @@ import WebKit
     try await choose("Toggle LaTeX Source", "View", wait: "$('sourcePanel').hidden && " + fits)
     print("Passed default Page Width, fixed zoom, native zoom controls and source pane resizing.")
     let actions = try menu("Overleaf")
-    try require(!actions.items.contains { $0.title.contains("Automatic") || $0.title.contains("Simulat") },
-                "manual menus")
+    try require(!actions.items.contains { $0.title.contains("Simulat") }, "no simulator commands")
+    sync.testFocus = true
+    sync.advanceForTest(0)
 
     try await choose("Open from Overleaf…", "File", wait: "doc.source.includes('Shared measurements') && " + note)
     let first = editor.project?.id
     try require(first != nil && credentials == 1 && trusts == 1, "first import")
+    try scheduleIs("Off")
+    try await choose("Every 10 Minutes", "Automatic Sync", wait: note)
+    try scheduleIs("Off")
     try await js("""
         activateFile('chapters/a.tex');
         $('spacing').value='2';
@@ -142,29 +167,68 @@ import WebKit
     }
     try await choose("Sync Now", wait: firstEdit + " && !window.localProject.pending()")
     try require(blockedSwitch && warnings == 1 && credentials == 2, "exclusive first send")
+    try await choose("Every 30 Minutes", "Automatic Sync", wait: firstEdit)
+    try scheduleIs("Every 30 Minutes")
     print("Passed two project imports, local labels, unsent edits, nested comment, spacing and first manual send.")
 
     target = 1
     try await choose(picker, "File", wait: "draft() && doc.source.includes('blue') && input.value.includes('amber')")
     try require(editor.project?.id == second && credentials == 2, "draft recovery in second project")
+    try scheduleIs("Off")
+    try await choose("Every 10 Minutes", "Automatic Sync", wait: "draft()")
+    try scheduleIs("Every 10 Minutes")
+    sync.advanceForTest(605)
+    try await ready("draft()")
+    try require(sync.testBackgroundRequests == 0, "no send during a source draft")
     try await js("$('applySource').click()")
-    try await ready("!draft() && doc.source.includes('amber') && window.localProject.pending()")
-    try await choose("Sync Now", wait: "doc.source.includes('amber') && !window.localProject.pending()")
-    try require(warnings == 2 && credentials == 2, "separate second project consent")
+    try await ready("!draft() && doc.source.includes('amber') && window.localProject.pending() && !window.localProject.dirty()")
+    try await choose("Pause Sync", wait: note)
+    try await Task.sleep(nanoseconds: 2_150_000_000)
+    sync.advanceForTest(605)
+    try await ready("window.localProject.pending()")
+    try require(sync.testBackgroundRequests == 0, "paused with pending edits")
+    try await choose("Resume Sync", wait: note)
+    sync.advanceForTest(6)
+    try await ready("doc.source.includes('amber') && !window.localProject.pending()")
+    try require(consents == 3 && warnings == 1 && credentials == 2 && sync.testBackgroundRequests == 1,
+                "automatic first send with separate project consent")
+    sync.advanceForTest(590)
+    try await ready(note)
+    try require(sync.testBackgroundRequests == 1, "no early second send")
+    sync.panels.clearSession("https://git.overleaf.com/" + ids[target])
+    sync.advanceForTest(15)
+    try await ready(note)
+    try require(credentials == 2 && sync.testBackgroundRequests == 1 && editor.window.subtitle.contains("Token needed"),
+                "no background prompts or sends after a session expires")
+    try await choose("Pause Sync", wait: note)
+    try await choose("Replace Token…", wait: note)
+    try require(credentials == 3 && editor.window.subtitle.contains("Resume Sync"), "paused replacement")
+    try await choose("Resume Sync", wait: note)
+    sync.advanceForTest(605)
+    try await ready(note)
+    try require(sync.testBackgroundRequests == 1 && editor.window.subtitle.contains("Sync Now"),
+                "replacement requires manual verification")
+    try await choose("Sync Now", wait: note)
+    try require(credentials == 3 && editor.window.subtitle.contains("Synced at"), "manual token recovery")
+    print("Passed opt-in, draft deferral, pause, scheduled send, cadence and silent token recovery.")
     try await choose("Disconnect…", wait: "doc.source.includes('amber')")
     try await js("change(doc.source.replace('amber','violet'))")
     try await ready("doc.source.includes('violet') && !window.localProject.dirty()")
     target = 0
     try await choose(picker, "File", wait: firstEdit)
+    try scheduleIs("Every 30 Minutes")
+    try await choose("Off", "Automatic Sync", wait: firstEdit)
+    try scheduleIs("Off")
     try await choose("Sync Now", wait: firstEdit)
-    try require(editor.project?.id == first && warnings == 2 && credentials == 2, "first session after disconnect")
+    try require(editor.project?.id == first && warnings == 1 && credentials == 3, "first session after disconnect")
     target = 1
     try await choose(picker, "File", wait: "doc.source.includes('violet') && " + note)
     let disabled = try menu("Overleaf").item(withTitle: "Sync Now")?.isEnabled == false
     try require(editor.project?.id == second && disabled && editor.window.subtitle.contains("Disconnected"),
                 "disconnected second copy")
-    try require(picks == 4 && credentials == 2 && trusts == 2 && closes == 1 && sync.testBackgroundRequests == 0,
-                "local switches without credentials, unsolicited sends or timers")
+    try scheduleIs("Off")
+    try require(picks == 4 && credentials == 3 && trusts == 2 && closes == 1 && sync.testBackgroundRequests == 1,
+                "no additional sends or prompts on local switches")
     print("Passed draft recovery, separate send approvals, no-op repeat, disconnect and local-only reopen.")
 
     // Reuse only the disconnected copy. Its existing \\todo[inline] call must
@@ -257,5 +321,188 @@ import WebKit
             """)
     }
     print("Passed native Find and Replace, single and all replacements, local save and exact undo.")
+
+    // Use the disconnected fixture to exercise a class that overrides
+    // preamble spacing. The chapter with the inline note stays active.
+    try await js(#"""
+        (() => {
+            const files={...doc.project.files};
+            files['main.tex']=files['main.tex']
+                .replace('{article}','[journal=jctcce]{achemso}')
+                .replace('\\maketitle\r\n','')
+                .replace('\\begin{document}',[
+                    '\\author{A. Author}','\\affiliation{Example Lab}','\\email{a@example.org}',
+                    '\\onehalfspacing','\\begin{document}'
+                ].join('\r\n'));
+            change(doc.source,null,doc.name,undefined,{...doc.project,files});
+        })()
+        """#)
+    let chapterReady = note + " && !window.localProject.dirty() && doc.source===" + chapter
+    let legacy = chapterReady + #"""
+         && $('spacing').value==='original' && undoStack.length===1 &&
+        doc.project.files['main.tex'].includes('\\onehalfspacing\r\n\\begin{document}')
+        """#
+    try await ready(legacy)
+    let spaced = chapterReady + #"""
+         && $('spacing').value==='1.5' && undoStack.length===2 &&
+        doc.project.files['main.tex'].includes('\\begin{document}\r\n\\onehalfspacing\r\n') &&
+        doc.project.files['main.tex'].split('\\onehalfspacing').length===2
+        """#
+    try await choose("1.5 Lines", "Line Spacing", wait: spaced)
+    let activeChapter = note + " && doc.name==='chapters/a.tex' && $('spacing').value==='1.5' && !window.localProject.dirty()"
+    for (shift, separator) in [(false, #"\r\n\r\n"#), (true, #"\\\\{}\r\n"#)] {
+        try await js("""
+            doc.cursor=anchor(doc.source.indexOf('solution'));
+            canvas.focus();
+            canvas.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',shiftKey:\(shift)}))
+            """)
+        let splitSource = activeChapter + """
+             && doc.source===\(chapter).replace('The solution','The\(separator)solution') && undoStack.length===3
+            """
+        let joined = activeChapter + " && doc.source===\(chapter) && undoStack.length===4"
+        let split = splitSource + " && " + atSolution
+        try await ready(split)
+        try await js("canvas.dispatchEvent(new KeyboardEvent('keydown',{key:'Backspace'}))")
+        try await ready(joined + " && " + atSolution)
+        try await choose("Undo", "Edit", wait: split)
+        if !shift {
+            // Move back across the paragraph break. Forward Delete should
+            // leave the insertion point before the single joining space.
+            let atEnd = "Number(pages.querySelector('.caret')?.dataset.offset)===\(chapter).indexOf('The solution')+3"
+            try await js("canvas.focus(); canvas.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft'}))")
+            try await ready(splitSource + " && " + atEnd)
+            try await js("canvas.dispatchEvent(new KeyboardEvent('keydown',{key:'Delete'}))")
+            try await ready(joined + " && " + atEnd)
+            try await choose("Undo", "Edit", wait: splitSource + " && " + atEnd)
+        }
+        try await choose("Undo", "Edit", wait: spaced)
+    }
+    print("Passed Return, Shift-Return, Backspace, forward Delete and exact undo in the nested ACS chapter.")
+    try await choose("Undo", "Edit", wait: legacy)
+    try await choose("Undo", "Edit", wait: chapterReady + " && !undoStack.length")
+    print("Passed native ACS spacing, nested note, local save and undo.")
+    if ProcessInfo.processInfo.environment["INSITUTEX_LATENCY_TEST"] == "1" {
+        try require(editor.project?.id == second && disabled, "isolated latency fixture")
+        try await measureProjectTyping(editor)
+        try await ready(chapterReady)
+    }
+}
+
+// Opt in with INSITUTEX_LATENCY_TEST=1 when running test-overleaf-projects.py.
+// Use the real private worker and disconnected synthetic copy. The two-frame
+// samples approximate display time, excluding physical keyboard latency.
+@MainActor private func measureProjectTyping(_ editor: Editor) async throws {
+    let timing = try await editor.web.callAsyncJavaScript(#"""
+        const original=doc, root=doc.project.root, name=doc.name, nl='\r\n';
+        const check=(ok,step)=>{ if (!ok) throw Error('Latency fixture failed at '+step); };
+        check(root==='main.tex' && name==='chapters/a.tex' && !window.localProject.dirty(),'initial chapter');
+        const files={...doc.project.files};
+        files[root]=[
+          '\\documentclass[journal=jctcce]{achemso}', '\\usepackage{todonotes}',
+          '\\title{Synthetic measurements}', '\\author{A. Author}',
+          '\\affiliation{Example Lab}', '\\email{a@example.org}',
+          '\\begin{document}', '\\onehalfspacing', '\\input{chapters/a}',
+          '\\newpage', '\\input{appendix/a}', '\\bibliography{timing}', '\\end{document}', ''
+        ].join(nl);
+        files['timing.bib']='@article{example, author={Sample, A.}, title={Test}, journal={J. Test}, year={2020}, volume={1}, pages={2--3}}'+nl;
+        const prose='The average temperature remained stable throughout the experiment. We recorded each result at regular intervals and compared it with the previous observation.';
+        const body=[doc.source, 'Calibration followed the original method\\cite{example}.'];
+        for (let i=1;i<=19;i++) {
+          body.push('\\newpage', 'Series '+i+'.');
+          for (let j=1;j<=7;j++) body.push(i===13 && j===3?'The measured signal increased during the final observation.':prose);
+        }
+        const source=body.join(nl+nl)+nl, at=source.indexOf('signal increased');
+        files[name]=source;
+        const now=()=>performance.now(), delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+        const frame=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+        async function settle() {
+          const start=now();
+          while (rendered!==revision || inFlight || pendingKeys.length || document.body.dataset.state!=='ready') {
+            check(document.body.dataset.state!=='error' && now()-start<30000,'typesetting');
+            await delay(8);
+          }
+          await frame();
+        }
+        const samples=[];
+        async function measure(label,keys,expected,offset,interval=190) {
+          const post=window.localProject.post, drawPage=draw, requests=[];
+          let drawStart,drawEnd;
+          draw=(...args)=>{
+            drawStart=now();
+            try { return drawPage(...args); } finally { drawEnd=now(); }
+          };
+          window.localProject.post=async (...args)=>{
+            const entry={start:now()};
+            requests.push(entry);
+            try { return await post(...args); } finally { entry.end=now(); }
+          };
+          try {
+            const first=now();
+            let last=first;
+            dispatchKey(keys[0]);
+            const ink=!!pages.querySelector('.pendingInk');
+            await frame();
+            const feedbackMs=ink?Math.round(now()-first):null;
+            for (const key of keys.slice(1)) {
+              await delay(Math.max(0,interval-(now()-last)));
+              last=now();
+              dispatchKey(key);
+            }
+            await settle();
+            const done=now(), data=pageLayout.data, cp=data.checkpoint;
+            check(doc.source===expected && doc.project.files[name]===expected && doc.name===name,label+' source');
+            check(doc.cursor?.offset===offset && positions.get(offset)?.body &&
+                  Number(pages.querySelector('.caret')?.dataset.offset)===offset,label+' caret');
+            check($('spacing').value==='1.5' && pages.querySelector('.comment') &&
+                  pages.querySelector('.citation') && data.pages.length>=18 && data.pages.length<=30,label+' layout');
+            if (label==='rapid') check(requests.length<=3 && !window.localProject.dirty(),'rapid typing');
+            samples.push({label,feedbackMs,settledMs:Math.round(done-last),totalMs:Math.round(done-first),
+              pages:data.pages.length,updated:Number(pages.dataset.updated),backendMs:data.ms,
+              checkpoint:!!cp,texMs:cp?.texMs??null,prefix:cp?.prefix??null,
+              convertMs:cp?.convertMs,pageMs:cp?.pageMs,mapMs:cp?.mapMs,
+              reusedPages:cp?.reusedPages,reusedTraces:cp?.reusedTraces,
+              shiftedPages:cp?.shiftedPages,drawMs:Math.round(drawEnd-drawStart),
+              displayMs:Math.round(done-drawEnd),
+              requests:requests.map(r=>[Math.round(r.start-first),Math.round(r.end-first)])});
+          } finally { window.localProject.post=post; draw=drawPage; }
+        }
+        try {
+          change(source,null,name,undefined,{...doc.project,files});
+          await settle();
+          check(positions.get(at)?.body,'mapped target');
+          focusPage();
+          doc.cursor=anchor(at);
+          paint(true);
+          await frame();
+          const prefix=source.slice(0,at), tail=source.slice(at);
+          for (let i=0;i<3;i++) {
+            await measure('insert',['X'],prefix+'X'+tail,at+1);
+            await measure('erase',['Backspace'],source,at);
+          }
+          await measure('split',['Enter'],prefix.slice(0,-1)+nl+nl+tail,at+3);
+          await measure('join',['Backspace'],source,at);
+          const burst='calibrated';
+          await measure('burst',[...burst],prefix+burst+tail,at+burst.length);
+          // Distinct source revisions that have never occurred in the
+          // insert/erase pairs above, using glyphs already in the font.
+          let typed=burst;
+          for (const key of 'value') {
+            typed+=key;
+            await measure('continue',[key],prefix+typed+tail,at+typed.length);
+          }
+          const rapid='measurable';
+          typed+=rapid;
+          await measure('rapid',[...rapid],prefix+typed+tail,at+typed.length,40);
+        } finally {
+          change(original.source,null,name,undefined,original.project);
+          await settle();
+          await window.localProject.flush();
+          check(doc.source===original.source && doc.project.files[root]===original.project.files[root] &&
+                !Object.hasOwn(doc.project.files,'timing.bib'),'restore');
+        }
+        return JSON.stringify(samples);
+        """#, arguments: [:], in: nil, contentWorld: .page)
+    guard let samples = timing as? String else { throw LaunchError("Missing typing measurements") }
+    print("INSITUTEX_LATENCY \(samples)")
 }
 #endif

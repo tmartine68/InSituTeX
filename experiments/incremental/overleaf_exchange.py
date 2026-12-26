@@ -26,6 +26,8 @@ from project_paths import TEXT_SUFFIXES, TransportError, UnsafeProject, validate
 from project_store import (Store, StaleVersion, _blob, _checked_upstream, _directory,
                            _json, _put, _read, _write)
 
+INTERVALS = (10, 15, 30, 60)
+
 
 class ExchangeError(TransportError):
     def __init__(self, code, message):
@@ -148,6 +150,10 @@ def _metadata(folder, pid):
     # A pre-scheduling project never opts in implicitly.
     data.setdefault("automatic", False)
     data.setdefault("intervalMinutes", 10)
+    if (type(data["automatic"]) is not bool or type(data["allowPush"]) is not bool
+            or type(data["paused"]) is not bool or type(data["intervalMinutes"]) is not int
+            or data["intervalMinutes"] not in INTERVALS):
+        raise ExchangeError("history", "The saved sync settings could not be verified.")
     data["previous"] = key
     return data
 
@@ -178,9 +184,12 @@ def _ready(review):
 
 
 class Exchange:
-    def __init__(self, store: Store, project_id: str):
+    def __init__(self, store: Store, project_id: str, *, live_schedule=False):
         self.store = store
         self.id = project_id
+        # Only the native Overleaf worker selects this profile. Demo timers
+        # use a simulated clock. A pilot can never schedule a network call.
+        self.live_schedule = live_schedule
 
     def _read(self):
         with self.store._locked(self.id) as folder:
@@ -218,12 +227,21 @@ class Exchange:
         finally:
             os.close(fd)
 
+    def _next_automatic(self, data):
+        if self.live_schedule and data["automatic"]:
+            # An interrupted or failed check must not cause a burst on
+            # relaunch. This local interval never blocks a manual retry.
+            last = max(data["lastSuccess"] or 0, data.get("lastAutomatic", 0))
+            return last + 60 * data["intervalMinutes"]
+        return None
+
     def status(self):
         data, state = self._read()
         review, proposal = data["review"], data["proposal"]
         return dict(id=self.id, root=state.root, destination=data["destination"], connected=data["connected"],
                     paused=data["paused"], allowPush=data["allowPush"],
                     automatic=data["automatic"], intervalMinutes=data["intervalMinutes"],
+                    nextAutomatic=self._next_automatic(data),
                     retryUntil=_retry_until(self.store, data["destination"]),
                     pending=bool(data["connected"] and (state.pending or data["intent"]
                                  or data["sent"] or review or proposal)),
@@ -237,15 +255,19 @@ class Exchange:
     def configure(self, *, paused=None, allowPush=None, disconnect=False,
                   automatic=None, intervalMinutes=None):
         with self._exclusive() as (data, _):
+            if self.live_schedule and automatic is True and not (data["allowPush"] or allowPush is True):
+                raise ExchangeError("warning", "Approve sending changes before enabling automatic sync.")
             for key, value in (("paused", paused), ("allowPush", allowPush), ("automatic", automatic)):
                 if value is not None:
                     if type(value) is not bool:
                         raise ValueError("Expected an explicit choice.")
                     data[key] = value
             if intervalMinutes is not None:
-                if type(intervalMinutes) is not int or intervalMinutes not in (10, 15, 30, 60):
+                if type(intervalMinutes) is not int or intervalMinutes not in INTERVALS:
                     raise ExchangeError("invalid", "Select a supported sync interval.")
                 data["intervalMinutes"] = intervalMinutes
+            if self.live_schedule and allowPush is False:
+                data["automatic"] = False
             if type(disconnect) is not bool:
                 raise ValueError("Expected an explicit choice.")
             if disconnect:
@@ -375,9 +397,13 @@ class Exchange:
                                       changes=changes, version=state.version))
         self._write(data)
 
-    def _exchange(self, data, transport):
+    def _exchange(self, data, transport, *, captured=None):
         for _ in range(3):
             current = self._capture()
+            if captured is not None and current.version != captured:
+                # Only send the revision captured while the editor was quiet.
+                # Manual retries can still pick up newer local edits.
+                raise ExchangeError("stale", "New edits arrived during automatic sync.")
             remote = self._fetch(data, current, transport)
             if self._capture().version != current.version:
                 continue
@@ -444,8 +470,7 @@ class Exchange:
             return self._propose(data, latest, tip, result)
         raise ExchangeError("stale", "The project kept changing. Sync again when ready.")
 
-    @staticmethod
-    def _background_allowed(data, state):
+    def _background_allowed(self, data, state):
         if data["automatic"] is not True:
             raise ExchangeError("disabled", "Automatic sync is disabled.")
         if data["review"] or (data["proposal"] and data["proposal"]["changes"]):
@@ -455,7 +480,7 @@ class Exchange:
             raise ExchangeError("trust", "Review this project before syncing.")
         if state.draft is not None:
             raise ExchangeError("draft", "Apply or discard the source draft before syncing.")
-        if state.pending and not data["allowPush"]:
+        if (self.live_schedule or state.pending) and not data["allowPush"]:
             raise ExchangeError("warning", "Choose whether to send changes through Git.")
 
     def stage(self, transport: Transport):
@@ -468,18 +493,31 @@ class Exchange:
                 raise ExchangeError("paused", "Resume this project to sync.")
             if background:
                 self._background_allowed(data, state)
-            if version is not None and (type(version) is not int or version != state.version):
+            scheduled = background and self.live_schedule
+            if (scheduled or version is not None) and (type(version) is not int or version != state.version):
                 raise ExchangeError("stale", "The saved project changed before sync began.")
             with respect_retry(self.store, data["destination"]):
                 try:
+                    if scheduled:
+                        now = int(time())
+                        if now < self._next_automatic(data):
+                            return dict(self.status(), deferred=True)
+                        # Claim the slot under the exchange lock, before Git
+                        # opens a connection, including across app launches.
+                        data["lastAutomatic"] = now
+                        self._write(data)
                     transport = make_transport()
-                    if background and isinstance(transport, OverleafTransport):
+                    if background and not self.live_schedule and isinstance(transport, OverleafTransport):
                         raise ExchangeError("disabled", "Unattended access to Overleaf is disabled.")
                     if data["proposal"]:
                         data["proposal"] = None
                         self._write(data)
-                    self._exchange(data, transport)
+                    self._exchange(data, transport, captured=version if scheduled else None)
                 except TransportError as error:
+                    if scheduled and isinstance(error, ExchangeError) and error.code == "stale":
+                        # A send that already started has a durable intent or
+                        # receipt. The next cycle reconciles it before sending.
+                        return dict(self.status(), deferred=True)
                     if isinstance(error, UnsafeProject) or getattr(error, "code", "git") in {
                             "auth", "readOnly", "history", "invalidHost", "mainFile", "unsupported", "git"}:
                         data["paused"] = True

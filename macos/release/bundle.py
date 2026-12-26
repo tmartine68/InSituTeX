@@ -10,7 +10,7 @@ import tarfile
 import signing
 
 ROOT = Path(__file__).resolve().parents[2]
-EDITOR = """live.py bridge.py checkpoint.py project.py project_paths.py project_inputs.py prose.py bibliography.py captions.py
+EDITOR = """live.py bridge.py checkpoint.py project.py project_paths.py project_inputs.py page_cache.py prose.py bibliography.py captions.py
 cells.py comments.py equations.py figures.py live.html library.css bib-fields.js library.js citations.js
 captions.js comments.js figures.js tables.js heading-styles.js scroll-sync.js spacing.js page-text.js live.js find.js""".split()
 # These modules are launched by the native app only. The worker registers
@@ -74,7 +74,7 @@ def support_file(path, resources):
     return path == python/'bin/python3'
 
 def verify_local_editor(app):
-    """Require the manual Mac client, with no sync interface on the web server."""
+    """Require the native Mac client, with no sync interface on the web server."""
     contents = app/'Contents'
     resources = contents/'Resources'
     runtime = resources/'runtime'
@@ -109,15 +109,16 @@ def verify_local_editor(app):
     binary = (contents/'MacOS'/info['CFBundleExecutable']).read_bytes()
     # Swift can encode short literals such as --overleaf inline. Check the
     # long menu identifiers and worker names, not shared panel help text.
-    required = ('Open from Overleaf…', 'overleaf.projects', 'overleaf_worker.py', 'project_worker.py')
+    required = ('Open from Overleaf…', 'overleaf.projects', 'overleaf.interval.0',
+                'Enable automatic sync for this project?', 'overleaf_worker.py', 'project_worker.py')
     forbidden = ('--pilot', '--simulate', '--test-overleaf', 'local.pagetex.overleaf-pilot',
                  'local.pagetex.overleaf-demo', 'local.pagetex.overleaf-tests', 'local.pagetex.overleaf.live',
-                 'overleaf.interval.', 'overleaf.connection', 'Edit Simulated Collaborator',
+                 'overleaf.connection', 'Edit Simulated Collaborator',
                  'synthetic-project-secret-')
     if any(marker.encode() in binary for marker in forbidden):
         raise ValueError('A development entry point is present in the release executable')
     if any(marker.encode() not in binary for marker in required):
-        raise ValueError('Missing the manual Overleaf client in the release executable')
+        raise ValueError('Missing the native Overleaf client in the release executable')
     for path in expected | bridges:
         if not path.is_file():
             raise ValueError('Missing release file: ' + str(path.relative_to(app)))
@@ -133,7 +134,7 @@ def verify_local_editor(app):
     if any(marker in server for marker in ('overleaf_', 'project_worker', 'project_store', 'managed.js')):
         raise ValueError('The HTTP server must not expose native workers')
     if '"--overleaf"' not in (editor/'overleaf_worker.py').read_text():
-        raise ValueError('Missing the manual Overleaf worker mode')
+        raise ValueError('Missing the native Overleaf worker mode')
 
 def verify_and_sign(app, signer=None):
     verify_local_editor(app)

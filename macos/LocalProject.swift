@@ -50,7 +50,6 @@ struct LocalProject: Sendable {
     // request independent of pipe buffer capacity, including if the app
     // closes during a save. No document bytes appear in arguments or logs.
     func run(_ message: Data, tools: ResolvedTools) throws -> Data {
-        guard Self.valid(id) else { throw LaunchError("Invalid project ID.") }
         return try Self.worker(message, tools: tools, project: self)
     }
 
@@ -58,7 +57,10 @@ struct LocalProject: Sendable {
         try worker(message, tools: tools, project: nil)
     }
 
-    private static func worker(_ message: Data, tools: ResolvedTools, project: LocalProject?) throws -> Data {
+    // Both the one-shot and persistent workers use the same trusted paths,
+    // environment and project selection. Exchange always runs separately.
+    fileprivate static func process(tools: ResolvedTools, project: LocalProject?,
+                                    channel: ProjectChannel.Role? = nil) throws -> Process {
         #if INSITUTEX_BUNDLED && !INSITUTEX_OVERLEAF
         throw LaunchError("Managed projects are disabled in this build.")
         #else
@@ -108,7 +110,8 @@ struct LocalProject: Sendable {
         }
         #endif
         if let project {
-            arguments += ["request", project.id]
+            guard valid(project.id) else { throw LaunchError("Invalid project ID.") }
+            arguments += [channel?.rawValue ?? "request", project.id]
         } else {
             #if INSITUTEX_SMOKE
             arguments.append("--simulate")
@@ -120,16 +123,6 @@ struct LocalProject: Sendable {
             arguments.append("--simulate")
             #endif
         }
-
-        let failure = LaunchError("The local project worker could not complete the request.")
-        // The private exchange channel can carry a credential. Its request
-        // goes through a pipe only, never a file, argument or environment.
-        let pipe = Pipe()
-        let sender = pipe.fileHandleForWriting
-        _ = fcntl(sender.fileDescriptor, F_SETNOSIGPIPE, 1)
-        guard let output = tmpfile() else { throw failure }
-        defer { fclose(output) }
-        let reply = FileHandle(fileDescriptor: fileno(output), closeOnDealloc: false)
 
         let worker = Process()
         worker.executableURL = URL(fileURLWithPath: tools.python)
@@ -152,9 +145,24 @@ struct LocalProject: Sendable {
             worker.environment?["INSITUTEX_RUNTIME"] = tools.runtimeID
         }
         #endif
+        worker.standardError = FileHandle.nullDevice
+        return worker
+        #endif
+    }
+
+    private static func worker(_ message: Data, tools: ResolvedTools, project: LocalProject?) throws -> Data {
+        let worker = try process(tools: tools, project: project)
+        let failure = LaunchError("The local project worker could not complete the request.")
+        // The private exchange channel can carry a credential. Its request
+        // goes through a pipe only, never a file, argument or environment.
+        let pipe = Pipe()
+        let sender = pipe.fileHandleForWriting
+        _ = fcntl(sender.fileDescriptor, F_SETNOSIGPIPE, 1)
+        guard let output = tmpfile() else { throw failure }
+        defer { fclose(output) }
+        let reply = FileHandle(fileDescriptor: fileno(output), closeOnDealloc: false)
         worker.standardInput = pipe
         worker.standardOutput = reply
-        worker.standardError = FileHandle.nullDevice
         let done = DispatchSemaphore(value: 0)
         worker.terminationHandler = { _ in done.signal() }
         do { try worker.run() } catch { throw failure }
@@ -172,6 +180,104 @@ struct LocalProject: Sendable {
             throw failure
         }
         return data
-        #endif
+    }
+}
+
+// Separate serial channels let saves finish while the renderer is busy.
+// Each child accepts just one operation for the lifetime of one document.
+actor ProjectChannel {
+    enum Role: String {
+        case preview = "serve"
+        case save = "serve-saves"
+    }
+
+    private let project: LocalProject
+    private let tools: ResolvedTools
+    private let role: Role
+    private var channel: Channel?
+
+    init(_ role: Role, _ project: LocalProject, tools: ResolvedTools) {
+        self.role = role
+        self.project = project
+        self.tools = tools
+    }
+
+    func prepare() throws {
+        if channel?.process.isRunning != true {
+            channel = try Channel(LocalProject.process(tools: tools, project: project, channel: role))
+        }
+    }
+
+    func request(_ message: Data) throws -> Data {
+        do { try prepare() }
+        catch {
+            // Startup failed before a request could be sent.
+            return try project.run(message, tools: tools)
+        }
+        guard let channel else { throw LaunchError("Could not start the local project helper.") }
+        do {
+            return try channel.request(message)
+        } catch {
+            self.channel = nil
+            // A missed save receipt can mean the write already committed.
+            // Never replay it. The store still checks every future version.
+            guard role == .preview else {
+                throw LaunchError("Could not confirm the local save. Check the saved version before continuing.")
+            }
+            // A preview is read-only. A lost helper can safely retry once
+            // using the original independent build and version checks.
+            return try project.run(message, tools: tools)
+        }
+    }
+
+    private final class Channel {
+        let process: Process
+        let sender: FileHandle
+        let reader: FileHandle
+
+        init(_ process: Process) throws {
+            self.process = process
+            let input = Pipe(), output = Pipe()
+            sender = input.fileHandleForWriting
+            reader = output.fileHandleForReading
+            _ = fcntl(sender.fileDescriptor, F_SETNOSIGPIPE, 1)
+            process.standardInput = input
+            process.standardOutput = output
+            try process.run()
+        }
+
+        deinit {
+            // EOF also lets the helper release its suspended TeX processes.
+            try? sender.close()
+            try? reader.close()
+        }
+
+        func request(_ message: Data) throws -> Data {
+            let timeout = DispatchWorkItem { [weak process] in
+                if let process, process.isRunning { kill(process.processIdentifier, SIGKILL) }
+            }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 210, execute: timeout)
+            defer { timeout.cancel() }
+            // JSONSerialization escapes newlines within the request. Read
+            // exactly one length-prefixed reply, even for multi-MB pages.
+            try sender.write(contentsOf: message)
+            try sender.write(contentsOf: [UInt8(10)])
+            let failure = LaunchError("The local project helper stopped unexpectedly.")
+            var header = Data()
+            while true {
+                guard let byte = try reader.read(upToCount: 1)?.first else { throw failure }
+                if byte == 10 { break }
+                guard header.count < 12, (48...57).contains(byte) else { throw failure }
+                header.append(byte)
+            }
+            guard let length = Int(String(decoding: header, as: UTF8.self)), length > 0 else { throw failure }
+            var result = Data()
+            while result.count < length {
+                guard let chunk = try reader.read(upToCount: min(1 << 20, length - result.count)),
+                      !chunk.isEmpty else { throw failure }
+                result.append(chunk)
+            }
+            return result
+        }
     }
 }

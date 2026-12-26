@@ -15,6 +15,7 @@ async function editor(savedProject) {
   const store=savedProject??{version:1,active:root,draft:null,
     files:{[root]:original,[chapter]:'Chapter',[appendix]:extra[appendix],[image]:'original bytes'}};
   const writes=[], errors=[], label={dataset:{},setAttribute(){}};
+  const previews=[];
   let gate, timer, now=0;
   const bridge={async postMessage({managed}) {
     const m=structuredClone(managed);
@@ -23,6 +24,11 @@ async function editor(savedProject) {
     if (m.op==='save') {
       writes.push(m);
       if (gate) await gate;
+    }
+    if (m.op==='render' && m.pairedSave) {
+      previews.push(m);
+      return JSON.stringify({revision:m.revision,
+        pairedSave:{version:m.version+1,manifest:JSON.stringify(m.changes)}});
     }
     if (store.version!==m.version) return {error:'Stale version'};
     for (const name of m.additions)
@@ -35,7 +41,7 @@ async function editor(savedProject) {
     }
     store.active=m.active;
     store.draft=m.draft;
-    return {version:++store.version};
+    return {version:++store.version,manifest:JSON.stringify(m.changes)};
   }};
   const listeners={}, renders=[];
   const ui={
@@ -71,7 +77,7 @@ async function editor(savedProject) {
     ui.redoStack.length=0;
     edit({name,source,project:{root,files}});
   }
-  return {ui,project,store,writes,errors,label,change,listeners,renders,
+  return {ui,project,store,writes,errors,label,change,listeners,renders,previews,
     advance:ms=>{now+=ms;},
     undo:()=>edit(ui.undoStack.pop(),ui.redoStack),redo:()=>edit(ui.redoStack.pop()),
     autosave(){assert.ok(timer,'Expected a scheduled local save'); timer();},
@@ -131,6 +137,66 @@ test('a delayed autosave drains later applied edits and a newer unapplied draft 
   assert.equal(reopened.ui.input.value,'Draft three');
   assert.equal(reopened.project.dirty(),false);
   assert.equal(reopened.writes.length,0);
+});
+
+test('a speculative page waits for the exact save, even if the preview wins the race',async()=>{
+  const {ui,project,store,change,delay,writes,previews}=await editor();
+  change(chapter,'First');
+  const release=delay();
+  const pending=project.post('/render',ui.doc.source,ui.revision,[],ui.doc.project,chapter);
+  assert.equal(writes.length,1);
+  assert.equal(previews.length,1);
+  assert.deepEqual(writes[0].changes,previews[0].changes);
+  let published=false;
+  pending.then(()=>{published=true;});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(published,false);
+  assert.equal(store.files[chapter],'Chapter');
+  release();
+  assert.equal((await (await pending).json()).revision,ui.revision);
+  assert.equal(store.files[chapter],'First');
+});
+
+test('a rejected or mismatched receipt cannot publish speculative geometry',async()=>{
+  for (const mode of ['error','manifest','version']) {
+    const {ui,project,change,previews}=await editor();
+    const bridge=ui.window.webkit.messageHandlers.pageTeX;
+    const send=bridge.postMessage;
+    bridge.postMessage=async request=>{
+      if (request.managed.op!=='save') return send(request);
+      if (mode==='error') return {error:'Disk full'};
+      return {...await send(request),[mode]:mode==='version'?4:'different'};
+    };
+    change(chapter,'Revised');
+    await assert.rejects(project.post('/render',ui.doc.source,ui.revision,[],ui.doc.project,chapter),
+                         mode==='error'?/Disk full/:/project differs/);
+    assert.equal(previews.length,1);
+  }
+});
+
+test('a newer applied keystroke suppresses the speculative reply',async()=>{
+  const {ui,project,change,delay,store,previews}=await editor();
+  change(chapter,'First');
+  const release=delay();
+  const pending=project.post('/render',ui.doc.source,ui.revision,[],ui.doc.project,chapter);
+  change(chapter,'First and second');
+  release();
+  await assert.rejects(pending,/Superseded page/);
+  assert.equal(previews.length,1);
+  assert.equal(store.files[chapter],'First and second');
+});
+
+test('typing during a save skips the superseded page and keeps the final input',async()=>{
+  const {ui,project,store,change,delay}=await editor();
+  change(chapter,'First');
+  const release=delay();
+  const pending=project.post('/render',ui.doc.source,ui.revision,null,ui.doc.project,chapter);
+  change(chapter,'First and second');
+  release();
+  await assert.rejects(pending,/Superseded page/);
+  assert.equal(store.files[chapter],ui.doc.source);
+  const latest=await project.post('/render',ui.doc.source,ui.revision,null,ui.doc.project,chapter);
+  assert.equal((await latest.json()).revision,ui.revision);
 });
 
 test('render discovery during a draft save never sends image placeholders or duplicate additions',async()=>{

@@ -22,6 +22,8 @@ final class Editor: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
     private(set) var settingsItem: NSStatusItem?
     private(set) var activeTools: ResolvedTools?
     private(set) var project = LocalProject.selected()
+    private var preview: ProjectChannel?
+    private var saver: ProjectChannel?
     lazy var overleaf = OverleafController(self)
     private var starting = true
 
@@ -113,6 +115,8 @@ final class Editor: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
             _ = try? await web.evaluateJavaScript("window.pageTeXDesktop.endSettingsChange(false)")
             throw error
         }
+        preview = nil
+        saver = nil
         _ = try await web.evaluateJavaScript("window.pageTeXDesktop.endSettingsChange(true)")
         window.makeKeyAndOrderFront(nil)
     }
@@ -157,6 +161,8 @@ final class Editor: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
             disabled = []
             window.isDocumentEdited = false
         }
+        preview = nil
+        saver = nil
         web = WKWebView(frame: window.contentView!.bounds, configuration: config)
         overleaf.reset()
         web.uiDelegate = self
@@ -365,11 +371,36 @@ final class Editor: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
                   let encoded = try? JSONSerialization.data(withJSONObject: operation) else {
                 return replyHandler(nil, "Invalid local project request.")
             }
+            if action == "render", preview == nil {
+                preview = ProjectChannel(.preview, project, tools: tools)
+            }
+            if (action == "open" || action == "save"), saver == nil {
+                let writer = ProjectChannel(.save, project, tools: tools)
+                saver = writer
+                if action == "open" {
+                    // Load the save helper alongside initial project loading.
+                    Task { try? await writer.prepare() }
+                }
+            }
+            let channel = action == "render" ? preview : action == "save" ? saver : nil
             Task {
                 do {
-                    let data = try await Task.detached { try project.run(encoded, tools: tools) }.value
+                    let data: Data
+                    if let channel {
+                        data = try await channel.request(encoded)
+                    } else {
+                        data = try await Task.detached { try project.run(encoded, tools: tools) }.value
+                    }
                     guard message.webView === self.web, self.project?.id == project.id else {
                         return replyHandler(nil, "This project is no longer open.")
+                    }
+                    if action == "render" {
+                        // WebKit can parse the worker's JSON directly. Avoid
+                        // materializing thousands of native glyph objects.
+                        guard let json = String(data: data, encoding: .utf8) else {
+                            return replyHandler(nil, "Invalid preview response.")
+                        }
+                        return replyHandler(json, nil)
                     }
                     let result = try JSONSerialization.jsonObject(with: data)
                     #if INSITUTEX_SMOKE

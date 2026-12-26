@@ -1,7 +1,8 @@
 # Open and sync Overleaf projects on a Mac
 
-Manual sync is experimental in In Situ TeX 1.8. Start with a duplicate
-project and keep a backup. Local editing works without an account or Git.
+In Situ TeX 1.9 offers experimental manual and automatic sync.
+Automatic sync starts off. Start with a duplicate project and
+keep a backup. Local editing works without an account or Git.
 
 For sync, use an Overleaf project with Git access and install Apple's
 Command Line Tools or Xcode. If needed, run `xcode-select --install` in
@@ -31,7 +32,7 @@ and reopen the app. You can keep a custom TeX tools folder.
 ## Exchange edits
 
 Choose **Overleaf → Sync Now** (⌥⌘S) to fetch and merge changes and send
-local edits. Sync is manual. Check the name and project ID in the window
+local edits. Check the name and project ID in the window
 and in the first-send prompt. Each project has its own first-send approval.
 
 **Take care with review history.** Git updates can move or remove Overleaf
@@ -56,6 +57,45 @@ In Situ TeX comments written as `\todo` and line spacing written with
 - **Replace Token…** lets you correct a rejected login. Resume sync if
   paused. **Forget Saved Token…** clears this Mac’s saved credential for
   the project. Revocation is separate in Overleaf’s account settings.
+
+## Automatic sync
+
+Automatic sync starts **Off** for every project, including previously
+saved copies. Check your agreement before enabling scheduled Git access.
+[Overleaf’s Git guide](https://docs.overleaf.com/integrations-and-add-ons/git-integration-and-github-synchronization/git-integration)
+warns about rate limits from frequent checks. The intervals below are
+app settings. They do not establish permission under
+[Overleaf’s terms](https://www.overleaf.com/legal).
+
+1. Open the project and choose **Overleaf → Automatic Sync → Every 10
+   Minutes**, or choose 15, 30 or 60 minutes. Confirm the project and
+   the warning about review history. This authorizes sending saved edits,
+   including any already waiting on this Mac.
+2. Keep editing. The window shows the project and sync status. Open
+   **Overleaf** to see the next check or why it is waiting. **Sync Now**
+   is still available between checks.
+3. For **Update waiting**, choose **Sync Now** and review the incoming files
+   before **Trust and Apply**. No downloaded changes run automatically.
+   For **Review needed**, choose **Review Changes…**, resolve the conflicts,
+   then use **Sync Now**. Further automatic checks wait for these decisions.
+4. Choose **Pause Sync** to stop both automatic and manual sync until
+   you resume. Choose **Automatic Sync → Off** to return to manual sync.
+   The interval and pause choice survive closing the project. Disconnecting
+   clears the schedule.
+
+Only the active, visible project checks for changes. Checks wait for a
+break in typing, skip unapplied drafts, selections and dialogs, and stop
+after 15 minutes of inactivity. An overdue check can run shortly after
+you return, reopen the project, wake the Mac or reconnect. Missed checks
+do not pile up. Temporary failures delay retries. A service retry deadline
+also applies to **Sync Now**.
+
+Each check fetches the latest version before sending. Independent edits
+can merge and reach Overleaf while downloaded changes await local approval.
+If you keep typing during a send, new edits stay queued for a later check.
+Local saves continue offline. A check never asks for credentials. If the
+token is unavailable, use **Sync Now** to sign in. If Overleaf refused the
+token, choose **Replace Token…**, **Resume Sync**, then **Sync Now**.
 
 ## Scope
 

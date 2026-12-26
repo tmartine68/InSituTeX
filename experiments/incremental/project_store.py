@@ -115,6 +115,11 @@ def _json(data):
     return json.dumps(data, sort_keys=True, separators=(",", ":")).encode()
 
 
+def manifest_digest(hashes):
+    """Identity of the complete project, including unrendered assets."""
+    return sha256(_json(hashes)).hexdigest()
+
+
 def _blob(folder, digest):
     if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
         raise ValueError("Invalid content identifier")
@@ -187,7 +192,7 @@ def _load(directory, folder, record):
                            if original.get(name) != hashes.get(name)))
     return State(record["project_id"], record["version"], record["generation"],
                  record["root"], record["active"], draft, record["trusted"], files,
-                 hashes, sha256(_json(hashes)).hexdigest(), pending,
+                 hashes, manifest_digest(hashes), pending,
                  tuple(sorted(original.keys() - hashes.keys())), record["upstream"],
                  original, record.get("receipt"))
 

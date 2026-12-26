@@ -16,7 +16,7 @@ async function exercise(browser,dir) {
 \input{chapter}
 \end{document}
 `;
-  const chapter='\\newpage\n\\begin{equation}\nx=1\n\\end{equation}\n'+
+  const chapter='\\newpage\nFirst line.\n\\begin{equation}\nx=1\n\\end{equation}\n'+
     '\\includegraphics[width=1cm]{figure.pdf}\n'+'\\newpage\nMore text.\n'.repeat(19);
   const files={'main.tex':main,'style.tex':'\\usepackage{graphicx}\n','chapter.tex':chapter,
     'figure.pdf':fs.readFileSync('latex-word-prototype/demo-render.pdf')};
@@ -97,16 +97,43 @@ async function exercise(browser,dir) {
   assert.equal(await page.inputValue('#source'),chapter);
   // A comment changes source offsets without changing page pixels.
   const image=await page.locator('.page img').last().elementHandle();
+  const lastHit=await hit('chapter.tex',target).elementHandle();
+  const firstHit=await hit('chapter.tex',chapter.indexOf('First')).elementHandle();
+  const equationRanges=()=>page.locator('.equation[data-file="chapter.tex"]').evaluateAll(
+    spans=>spans.map(el=>[Number(el.dataset.source),Number(el.dataset.end)]));
+  const ranges=await equationRanges();
+  assert(ranges.length);
   const prefix='% 😀 unchanged PDF\n';
   await page.fill('#source',prefix+chapter);
   await page.click('#applySource');
   await ready();
   assert(await image.evaluate(el=>el.isConnected));
+  assert(await firstHit.evaluate(el=>el.isConnected));
+  assert(await lastHit.evaluate(el=>el.isConnected));
+  assert.deepEqual(await equationRanges(),ranges.map(pair=>pair.map(offset=>offset+prefix.length)));
   assert.equal(await hit('chapter.tex',target+prefix.length).count(),1);
   const lastPage=page.locator('.page').last();
   assert.equal(await lastPage.locator('.hit').first().getAttribute('data-offset'),String(target+prefix.length));
   assert.equal(await lastPage.locator('.hit[data-offset="'+target+'"]').count(),0);
   await page.click('#cancel');
+  // Type early in the chapter, then edit the same reused hit on its last
+  // page. Neither the old offset nor the preceding chapter may be touched.
+  await firstHit.click({position:{x:1,y:4}});
+  await page.keyboard.type('A');
+  await ready();
+  const inserted=prefix+chapter.replace('First','AFirst');
+  assert.equal(await page.inputValue('#source'),inserted);
+  assert.equal(await lastHit.getAttribute('data-offset'),String(inserted.lastIndexOf('More')));
+  await lastHit.click({position:{x:1,y:4}});
+  await page.keyboard.type('B');
+  await ready();
+  assert.equal(await page.inputValue('#source'),inserted.replace(/More text\.\n$/,'BMore text.\n'));
+  for (const text of [inserted,prefix+chapter,chapter]) {
+    await page.click('#undo');
+    await ready();
+    assert.equal(await page.inputValue('#source'),text);
+  }
+  assert.deepEqual(await equationRanges(),ranges);
   await page.click('#reset');
   await page.waitForSelector('body[data-state=ready] .hit');
   assert.equal(await page.textContent('#saveLabel'),'Save .tex');

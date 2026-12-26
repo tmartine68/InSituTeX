@@ -116,10 +116,10 @@ class SmartHTTPTests(unittest.TestCase):
             self.assertEqual(git.OverleafTransport(root, URL, SECRET).fetch(initial.branch), edited)
             self.assertEqual(fixture.count(), 2)
             self.assertEqual(set(server.verified), {"info/refs", "git-upload-pack", "git-receive-pack"})
-            self.manual_project(root, fixture, server)
+            self.linked_project(root, fixture, server)
 
-    def manual_project(self, root, fixture, server):
-        """Use the real manual worker and Git helper against the same local peer."""
+    def linked_project(self, root, fixture, server):
+        """Exercise manual and scheduled requests using the same private link."""
         paper, chapter = "journal.tex", "parts/observations.tex"
         files = {
             paper: (b"\\documentclass{article}\n\\usepackage{setspace,todonotes}\n\\doublespacing\n"
@@ -159,6 +159,49 @@ class SmartHTTPTests(unittest.TestCase):
         self.assertFalse(result["pending"])
         self.assertFalse(call("sync", id=pid, version=result["version"])["pending"])
         self.assertEqual(fixture.count(), 5)
+
+        # Reopen the existing manual link. A tick before the chosen interval
+        # must not even challenge the credential helper.
+        store = Store(store.directory)
+        scheduled = call("configure", id=pid, automatic=True, intervalMinutes=10)
+        outgoing = {**expected, chapter: expected[chapter].replace(b"Confirm.", b"Recheck."),
+                    paper: expected[paper].replace(b"doublespacing", b"singlespacing")}
+        state = store.save(pid, scheduled["version"], {p: outgoing[p] for p in (paper, chapter)},
+                           active=chapter, draft=None)
+        requests = len(server.verified)
+        with patch("overleaf_exchange.time", return_value=scheduled["nextAutomatic"] - 1) as clock:
+            tick = dict(id=pid, version=state.version, background=True)
+            self.assertTrue(call("sync", **tick)["deferred"])
+            self.assertEqual(len(server.verified), requests)
+            clock.return_value += 1
+            proposal = call("sync", **tick)
+            self.assertEqual(proposal["changes"], [])
+            receipt = call("apply", ticket=proposal["ticket"], **tick)
+            self.assertFalse(receipt["pending"])
+            self.assertEqual(fixture.tip().files, outgoing)
+            self.assertEqual(fixture.count(), 6)
+
+            # A remote input never gains approval through a scheduled check.
+            incoming = {**outgoing, chapter: outgoing[chapter].replace(b"green", b"red"),
+                        "new.sty": b"% new package\n"}
+            fixture.publish(incoming)
+            clock.return_value = receipt["nextAutomatic"]
+            proposal = call("sync", id=pid, version=receipt["version"], background=True)
+            self.assertEqual(proposal["changes"], ["new.sty", chapter])
+            args = dict(id=pid, version=proposal["version"], ticket=proposal["ticket"], trusted=True)
+            self.assertEqual(response(store, dict(op="apply", background=True, **args), overleaf),
+                             {"error": "review"})
+            self.assertEqual(store.read(pid).files, outgoing)
+            manual = call("sync", id=pid, version=receipt["version"])
+            applied = call("apply", id=pid, version=manual["version"], ticket=manual["ticket"], trusted=True)
+            self.assertEqual(store.read(pid).files, incoming)
+            self.assertEqual(fixture.count(), 7)
+
+            clock.return_value = applied["nextAutomatic"]
+            rejected = response(store, dict(op="sync", id=pid, version=applied["version"],
+                                            background=True, url=URL, token="invalid"), overleaf)
+            self.assertEqual(rejected, {"error": "auth"})
+            self.assertTrue(call("status", id=pid)["paused"])
 
 
 if __name__ == "__main__":

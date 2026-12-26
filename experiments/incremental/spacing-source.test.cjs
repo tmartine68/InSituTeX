@@ -62,3 +62,53 @@ test('decline ambiguous global presets',()=>{
   const layered=doc+'\\usepackage[doublespacing]{setspace}\n\\onehalfspacing\n'+body;
   assert.throws(()=>rewrite(layered,'original'),/main LaTeX/);
 });
+
+const acs='\\documentclass[journal=jctcce,manuscript=article,layout=onecolumn]{achemso}\n';
+test('achemso uses its own setspace and runs the selected preset after the class reset',()=>{
+  const source=acs+body;
+  for (const [value,command] of [['1','\\setstretch{1}'],['1.5','\\onehalfspacing'],['2','\\doublespacing']]) {
+    const next=rewrite(source,value);
+    assert.equal(next,source.replace(begin,begin+'\n'+command));
+    assert.equal(rewrite(next,value),next);
+    assert.equal(rewrite(next,'original'),source);
+    assert.equal(rewrite(next,'2'),source.replace(begin,begin+'\n\\doublespacing'));
+  }
+});
+
+test('migrate an ignored preset in one edit and map positions across both changes',()=>{
+  const source=(acs+pkg+'\n  \\onehalfspacing\n% 🧪 Preserve\n'+begin+' % opening\n'+
+    '  \\input{part}\n\\end{document}\n').replaceAll('\n','\r\n');
+  const base=source.replace('  \\onehalfspacing\r\n','');
+  const files={'main.tex':source,'part.tex':'Some words.'};
+  assert.equal(spacing.inspect(source).value,'original');
+  // Selecting the old (ineffective) preset must still make the edit.
+  const patch=spacing.change(files,'main.tex','1.5');
+  assert.equal(patch.source,base.replace('  \\input','\\onehalfspacing\r\n  \\input'));
+  assert.equal(rewrite(patch.source,'original'),base);
+  for (const token of [pkg,'🧪',begin,'% opening','\\input','\\end']) {
+    assert.equal(patch.map(source.indexOf(token)),patch.source.indexOf(token),token);
+  }
+  assert.equal(patch.map(source.length),patch.source.length);
+  assert.deepEqual(files,{'main.tex':source,'part.tex':'Some words.'});
+});
+
+test('recognize only the literal ACS class, including commented multiline options',()=>{
+  const root='\\documentclass[% ignore ]\n journal=jacsat,\n manuscript=article\n]{achemso}\n'+
+    pkg+'\n\\doublespacing % keep this\n'+begin+'Text.\n\\end{document}';
+  const after=rewrite(root,'1');
+  assert.equal(after,root.replace('\\doublespacing','').replace(begin,begin+'\n\\setstretch{1}\n'));
+  for (const line of ['% \\documentclass{achemso}','\\newcommand{\\example}{\\documentclass{achemso}}',
+                      '\\usepackage{achemso}','\\documentclass{achemsoextra}']) {
+    const input=doc+line+'\n'+body;
+    assert.equal(rewrite(input,'2'),input.replace(begin,pkg+'\n\\doublespacing\n'+begin));
+  }
+});
+
+test('ACS keeps local formatting, pre-existing body presets and comments intact',()=>{
+  const main=acs+pkg+'\n'+begin+'\n% Keep\n\\onehalfspacing % note\n{\\singlespacing Table}\n\\end{document}';
+  assert.equal(rewrite(main,'2'),main.replace('\\onehalfspacing','\\doublespacing'));
+  assert.equal(rewrite(main,'original'),main.replace('\\onehalfspacing',''));
+  const legacy=acs+'\\usepackage[doublespacing]{setspace}\n'+body;
+  assert.equal(rewrite(legacy,'1'),acs+pkg+'\n'+body.replace(begin,begin+'\n\\setstretch{1}'));
+  assert.throws(()=>rewrite(acs+'\\onehalfspacing\n\\doublespacing\n'+body,'1'),/main LaTeX/);
+});

@@ -17,9 +17,10 @@ struct OverleafPanelTests {
         NSApp.setActivationPolicy(.prohibited)
         addresses()
         credentials()
+        automaticSync()
         choices()
         try conflicts()
-        print("Passed native Overleaf address, token, trust, review, export, close and disconnect checks.")
+        print("Passed native Overleaf address, token, automatic sync, trust, review, export, close and disconnect checks.")
     }
 
     static func controls(_ alert: NSAlert) -> [NSView] {
@@ -71,6 +72,7 @@ struct OverleafPanelTests {
         }
         precondition(sample.destination() == second && calls == 2)
         precondition(sample.credential(for: second) == "offline-demo" && calls == 2)
+        precondition(sample.backgroundCredential(for: second) == nil && calls == 2)
     }
 
     static func credentials() {
@@ -80,6 +82,7 @@ struct OverleafPanelTests {
         var prompts = 0
         panels.testResponse = { alert in
             precondition(!alert.informativeText.contains(value))
+            precondition(alert.messageText != "Can’t read the saved token")
             if let field = controls(alert).first as? NSSecureTextField {
                 precondition(field.stringValue.isEmpty)
                 precondition(alert.informativeText.contains("Project address confirmed"))
@@ -91,13 +94,23 @@ struct OverleafPanelTests {
             }
             return first
         }
+        precondition(panels.backgroundCredential(for: demo) == nil)
         precondition(panels.credential(for: demo + "/") == nil && prompts == 0)
         precondition(panels.credential(for: demo) == value && prompts == 1)
+        precondition(panels.backgroundCredential(for: demo) == nil)
         panels.authenticated(demo)
+        precondition(panels.backgroundCredential(for: demo) == value)
+        precondition(panels.backgroundCredential(for: demo + "/") == nil)
+        precondition(panels.backgroundCredential(for: second) == nil)
         panels.clearSession(demo)
+        panels.testKeychainLocked = true
+        precondition(panels.backgroundCredential(for: demo) == nil)
+        panels.testKeychainLocked = false
+        precondition(panels.backgroundCredential(for: demo) == value)
         precondition(panels.credential(for: demo) == value && prompts == 1)
         value = "failed-replacement"
         precondition(panels.credential(for: demo, replace: true) == value && prompts == 2)
+        precondition(panels.backgroundCredential(for: demo) == nil)
         precondition(panels.credential(for: demo) == value && prompts == 2)
         panels.clearSession(demo)
         precondition(panels.credential(for: demo) == "fixture-secret" && prompts == 2)
@@ -111,10 +124,13 @@ struct OverleafPanelTests {
         value = "session-only"
         precondition(panels.credential(for: second) == value && prompts == 4)
         panels.authenticated(second)
+        precondition(panels.backgroundCredential(for: second) == value)
         precondition(panels.credential(for: second) == value && prompts == 4)
         panels.clearSession(second)
+        precondition(panels.backgroundCredential(for: second) == nil)
         precondition(panels.credential(for: second) == value && prompts == 5)
         precondition(panels.forget(demo))
+        precondition(panels.backgroundCredential(for: demo) == nil)
         value = "invalid token"
         precondition(panels.credential(for: demo) == nil && prompts == 6)
         value = "expired"
@@ -122,10 +138,12 @@ struct OverleafPanelTests {
         precondition(panels.credential(for: demo) == value && prompts == 7)
         panels.authenticated(demo)
         panels.rejected(demo)
+        precondition(panels.backgroundCredential(for: demo) == nil)
         value = "replacement"
         precondition(panels.credential(for: demo) == value && prompts == 8)
         panels.authenticated(demo)
         panels.clearSession(demo)
+        precondition(panels.backgroundCredential(for: demo) == value)
         precondition(panels.credential(for: demo) == value && prompts == 8)
         value = second
         precondition(panels.credential(for: demo, replace: true) == nil && prompts == 9)
@@ -136,6 +154,56 @@ struct OverleafPanelTests {
         panels.discardUnconfirmed(second)
         value = "must-prompt-again"
         precondition(panels.credential(for: second) == value && prompts == 12)
+        value = "offline-demo"
+        precondition(panels.credential(for: second, replace: true) == nil && prompts == 13)
+        precondition(panels.backgroundCredential(for: second) == nil)
+        panels.rejected(demo)
+        remember = false
+        value = "accepted-for-session"
+        precondition(panels.credential(for: demo) == value && prompts == 14)
+        panels.authenticated(demo)
+        panels.testResponse = { _ in preconditionFailure("Unexpected prompt from a scheduled check") }
+        precondition(panels.backgroundCredential(for: demo) == value)
+        panels.clearSession(demo)
+        precondition(panels.backgroundCredential(for: demo) == nil)
+    }
+
+    static func automaticSync() {
+        let sample = OverleafPanels(simulated: true)
+        sample.testResponse = { alert in
+            precondition(alert.informativeText.contains("Offline demonstration"))
+            precondition(alert.informativeText.contains("tracked changes"))
+            precondition(controls(alert).isEmpty)
+            return first
+        }
+        precondition(sample.enableAutomatic(minutes: 10, firstSend: true))
+
+        #if INSITUTEX_OVERLEAF
+        let panels = OverleafPanels()
+        let project = "Test paper\n" + demo
+        var prompts = 0
+        panels.testResponse = { alert in
+            prompts += 1
+            for text in [project, "15 minutes", "automatically send saved edits", "wait for your review",
+                         "move or delete Overleaf comments and tracked changes"] {
+                precondition(alert.informativeText.contains(text))
+            }
+            let consent = controls(alert).first as! NSButton
+            let enable = alert.buttons[0]
+            precondition(consent.title.contains("agreement permits background Git sync"))
+            precondition(consent.state == .off && !enable.isEnabled && enable.keyEquivalent.isEmpty)
+            if prompts == 1 { return first } // Even a scripted click cannot bypass consent.
+            consent.performClick(nil)
+            precondition(consent.state == .on && enable.isEnabled)
+            return prompts == 2 ? local : first
+        }
+        precondition(!panels.enableAutomatic(minutes: 15, firstSend: true))
+        precondition(!panels.enableAutomatic(minutes: 15, firstSend: true, project: demo + "/"))
+        precondition(!panels.enableAutomatic(minutes: 15, firstSend: true, project: project))
+        precondition(!panels.enableAutomatic(minutes: 15, firstSend: false, project: project))
+        precondition(panels.enableAutomatic(minutes: 15, firstSend: false, project: project))
+        precondition(prompts == 3)
+        #endif
     }
 
     static func choices() {

@@ -47,5 +47,73 @@ const pageText=(()=>{
     return extended.test(source.replace(/(?<!\\)%[^\r\n]*/g,'')
       .replace(/\\texttt *\{[A-Za-z0-9 .,!?:;/@+*=()-]*\}/g,''));
   }
-  return {toSource,toPage,before,after,needsMapping};
+  // Structural edits operate on source boundaries, never through the
+  // literal text encoder. Both callbacks require a verified body glyph in
+  // the active file immediately before or after the supplied offset.
+  const forced='\\\\{}'; // End LaTeX's optional-argument scan before the next word.
+  const breakCommands=[forced,'\\\\','\\par'];
+  function gap(source,offset) {
+    let a=offset,b=offset;
+    while (a>0 && /[ \t\r\n]/.test(source[a-1])) a--;
+    while (b<source.length && /[ \t\r\n]/.test(source[b])) b++;
+    const breaks=source.slice(a,b).match(/\r\n?|\n/g)??[];
+    return {a,b,breaks};
+  }
+  function split(source,at,lineOnly,left,right) {
+    const {a,b,breaks}=gap(source,at);
+    if (!left(a)) return;
+    const between=breaks.length<2 && right(b);
+    // At the end of a paragraph keep its existing separator or closing
+    // environment intact. Never consume an unmapped command or comment.
+    if (!between && !/^[ \t]*(?:[\r\n]|$|\\end\{)/.test(source.slice(at))) return;
+    if (!between && /[\r\n]/.test(source.slice(a,at))) return;
+    const end=between?b:at;
+    const nl=breaks[0]??source.match(/\r\n?|\n/)?.[0]??'\n';
+    const text=(lineOnly?forced:nl)+nl;
+    const offset=a+text.length;
+    const paragraph=between?undefined:a;
+    return {source:source.slice(0,a)+text+source.slice(end),offset,paragraph,
+      restore:{a,at,text,paragraph,gap:source.slice(a,end)}};
+  }
+  function join(source,at,left,right,restore) {
+    // Exact inverse immediately after a split, including a word cut in
+    // two or spaces and a physical newline collapsed into one printed gap.
+    if (restore && left(restore.a) && source.slice(restore.a,at)===restore.text)
+      return {source:source.slice(0,restore.a)+restore.gap+source.slice(at),offset:restore.at};
+    if (!right(at)) return;
+    const {a,b,breaks}=gap(source,at);
+    if (at!==b) return;
+    let start=a;
+    if (breaks.length<2) {
+      const command=breakCommands.find(cmd=>source.endsWith(cmd,a));
+      if (!command || (command==='\\par' && /[A-Za-z@]/.test(source[a]))) return;
+      start-=command.length;
+      while (start>0 && /[ \t]/.test(source[start-1])) start--;
+    }
+    if (!left(start)) return;
+    const space=/[([{]/.test(source[start-1]) || /[).,;:!?}\]]/.test(source[at])?'':' ';
+    return {source:source.slice(0,start)+space+source.slice(at),offset:start+space.length};
+  }
+  function joinForward(source,at,left,right,paragraph) {
+    const {a,b,breaks}=gap(source,at);
+    if (paragraph!=null) {
+      // An empty line still belongs to the break just inserted. Keep that
+      // break and pull the next paragraph up to the empty insertion point.
+      if (left(paragraph) && right(b) && source.slice(at,b).match(/\r\n?|\n/g)?.length>=2)
+        return {source:source.slice(0,at)+source.slice(b),offset:at};
+      return;
+    }
+    if (!left(a) || /[\r\n]/.test(source.slice(a,at))) return;
+    let end=b;
+    if (!breaks.length) {
+      const command=breakCommands.find(cmd=>source.startsWith(cmd,b));
+      if (!command) return;
+      end=gap(source,b+command.length).b;
+    }
+    // Check the same separator from its other end. Require the join to
+    // reach this exact edge and leave the caret before any joining space.
+    const patch=join(source,end,start=>start===a,right);
+    if (patch) return {source:patch.source,offset:a};
+  }
+  return {toSource,toPage,before,after,needsMapping,split,join,joinForward};
 })();

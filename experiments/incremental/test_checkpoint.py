@@ -6,6 +6,41 @@ from project import render_project
 
 
 class Eligibility(unittest.TestCase):
+    def test_page_breaks_use_only_literal_body_edges_in_both_revisions(self):
+        for nl in (b'\n',b'\r\n',b'\r'):
+            for gap in (b'', b' ', b'   ', b' \t'+nl+b' '):
+                for br in (nl+nl,br'\\{}'+nl):
+                    with self.subTest(gap=gap,br=br):
+                        whole = b'Alpha'+gap+b'Beta.'
+                        split = b'Alpha'+br+b'Beta.'
+                        self.assertTrue(prose_edit(whole,split,False))
+                        self.assertTrue(prose_edit(split,whole,False))
+        main = b'\\documentclass{article}\n\\begin{document}\nAlpha Beta.\n\\end{document}\n'
+        self.assertTrue(prose_edit(main,main.replace(b'Alpha Beta',b'Alpha\n\nBeta'),True))
+        self.assertTrue(prose_edit(b'Alpha. \n\t\n  Beta.',b'Alpha. Beta.',False))
+        self.assertTrue(prose_edit(b'Alpha.\n\nBeta.',b'Alpha.\n\n\n\nBeta.',False))
+
+    def test_non_page_breaks_still_require_a_stock_build(self):
+        for gap in (b'\n',b'\n\n\n',b'\r\n\n',b'\n\nOther ', b'\\par ',
+                    b'\\\\\n',b'\\\\[3pt]\n',b'\\\\{hidden}\n',b'% note\n\n'):
+            with self.subTest(gap=gap):
+                changed = b'Alpha'+gap+b'Beta'
+                self.assertFalse(prose_edit(b'Alpha Beta',changed,False))
+                self.assertFalse(prose_edit(changed,b'Alpha Beta',False))
+        for text in (b'% Alpha Beta',b'$Alpha Beta$',rb'\section{Alpha Beta}',
+                     rb'\texttt{Alpha Beta}',rb'\custom{Alpha Beta}',rb'\todo{Alpha Beta}',
+                     rb'\begin{tabular}{l}Alpha Beta\end{tabular}',
+                     rb'\begin{thebibliography}{9}\bibitem{x} Alpha Beta\end{thebibliography}',
+                     rb'\unknown Alpha Beta',b'Alpha Beta and Alpha Beta'):
+            changed = text.replace(b'Alpha Beta', b'Alpha\n\nBeta')
+            with self.subTest(text=text):
+                self.assertFalse(prose_edit(text,changed,False))
+                self.assertFalse(prose_edit(changed,text,False))
+        for before,after in ((b'Alpha',b'Alpha\n\n'),(b'Beta',b'\n\nBeta'),
+                             (rb'Alpha \cite{a}',b'Alpha\n\n\\cite{a}')):
+            self.assertFalse(prose_edit(before,after,False))
+        self.assertFalse(prose_edit(b'Alpha Beta',b'Alpha\n\nBeta',True))
+
     def test_citation_splices(self):
         for old,new in [(b'Text.',rb'Text \cite{a,b}.'),
                         (b'New words.',rb'New \citet{a} words.'),
@@ -73,6 +108,18 @@ Opening text. See page \pageref{last}.
         self.compare('two.tex','Later','Late',True)
         self.compare('two.tex','Late','Long text. '*900,False)
         self.compare('main.tex','article','report',False)
+
+    def test_nested_paragraph_and_forced_breaks_match_stock(self):
+        child = 'chapters/late.tex'
+        self.files['main.tex'] = self.files['main.tex'].replace('{two}', '{chapters/late}')
+        self.files[child] = '% 🧪\r\n'+self.files.pop('two.tex').replace('\n','\r\n')
+        self.render(child)
+        for br in ('\r\n\r\n','\\\\{}\r\n'):
+            split = 'Late'+br+'words'
+            for old,new in [('Late words',split),(split,'Late words')]:
+                stats = self.compare(child,old,new,True)
+                self.assertGreater(stats['prefix'],0)
+                self.assertEqual(stats['passes'],1)
 
     def test_lost_engine_recovers(self):
         self.render()

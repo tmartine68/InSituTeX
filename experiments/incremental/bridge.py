@@ -159,6 +159,10 @@ INLINE_MATH = re.compile(rb'\\\([^\r\n$%]*?\\\)|(?<!\\)\$[^$\r\n%]+\$')
 def prose_row(line):
     if not line.isascii():
         return None
+    # Shift+Return ends a source line with \\{}. The empty group stops
+    # LaTeX's option lookahead from consuming the next tagged character.
+    # Keep the preceding prose at its original columns, never the break.
+    line = re.sub(rb'\\\\(?:\{\})?[ \t]*\Z', b'', line)
     masked = INLINE_MATH.sub(lambda m: b' '*len(m[0]),line)
     masked = re.sub(rb'\(\\ref\{[A-Za-z0-9:._-]+\}\)|\\(?:eq)?ref\{[A-Za-z0-9:._-]+\}',
                     lambda m: b' '*len(m[0]),masked)

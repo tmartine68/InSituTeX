@@ -57,11 +57,11 @@ final class OverleafController {
     #else
     static let mode = "Manual pilot"
     #endif
-    private static let manualOnly = true
+    private static let live = true
     private let simulated = false
     #else
     static let mode = "Offline demo"
-    private static let manualOnly = false
+    private static let live = false
     // Never ask for real credentials in the demo. The scripted Mac check
     // can exercise the complete credential flow with a memory-only keychain.
     #if INSITUTEX_SMOKE
@@ -69,6 +69,11 @@ final class OverleafController {
     #else
     private let simulated = true
     #endif
+    #endif
+    #if INSITUTEX_OVERLEAF_PILOT
+    private static let supportsScheduling = false
+    #else
+    private static let supportsScheduling = true
     #endif
     lazy var panels = OverleafPanels(simulated: simulated)
     private let schedule: OverleafSchedule
@@ -115,16 +120,17 @@ final class OverleafController {
     private var leaving = false
     private(set) var locked = false
     var busy: Bool { leaving || !activity.isEmpty }
-    // A manual exchange can include an authorized push before the worker
-    // returns. Keep its window alive until the receipt has been handled.
-    var fetching: Bool { !Self.manualOnly && !leaving && activity == "fetch" }
+    // Closing during a scheduled send waits for its receipt in prepareLeave.
+    // Manual sends in the live client keep the window until they finish.
+    var fetching: Bool { (!Self.live || backgroundCheck != nil) && !leaving && activity == "fetch" }
+    private var canOpen: Bool { !busy || (!Self.live && fetching) }
     private var id: String? { editor.project?.id }
     private var url: String? { status["destination"] as? String }
     private var connected: Bool { status["connected"] as? Bool == true }
     private var paused: Bool { status["paused"] as? Bool == true }
     private var review: Bool { status["reviewID"] is String }
     private var incoming: Bool { !(status["changes"] as? [String] ?? []).isEmpty }
-    private var automatic: Bool { !Self.manualOnly && status["automatic"] as? Bool == true }
+    private var automatic: Bool { Self.supportsScheduling && connected && status["automatic"] as? Bool == true }
     private var interval: Int { status["intervalMinutes"] as? Int ?? 10 }
     private var pending: Bool {
         if generation > (status["generation"] as? Int ?? 0), !review, !(status["ticket"] is String) {
@@ -169,16 +175,19 @@ final class OverleafController {
             dateStyle: Calendar.current.isDateInToday(date) ? .none : .short, timeStyle: .short)
     }
 
+    private var offline: Bool { !schedule.isOnline || (automatic && !timer.networkAvailable) }
+
     private var summary: String {
         if activity == "open" { return "Opening project…" }
         if !connected { return url == nil ? "Saved locally" : "Disconnected · Saved locally" }
         if activity == "fetch" || activity == "sync" { return "Syncing…" }
-        if !schedule.isOnline { return pending ? "Offline · Local changes saved" : "Offline" }
+        if offline { return pending ? "Offline · Local changes saved" : "Offline" }
         if let until = schedule.retryUntil(window: timer.id) { return "Retry after " + when(until) }
         if let problem { return problem }
         if paused { return pending ? "Paused · Changes waiting to send" : "Paused" }
         if review { return status["ready"] as? Bool == true ? "Review saved · Sync Now" : "Review needed · Review Changes…" }
         if incoming { return "Update waiting · Sync Now" }
+        if needsAttention { return "Sync Now to continue" }
         if status["ticket"] is String { return "Confirmation pending · Sync Now" }
         if pending { return "Changes waiting to send" }
         return lastSync
@@ -193,8 +202,9 @@ final class OverleafController {
     private var nextCheck: String {
         if !connected || !automatic { return "Automatic Sync Off" }
         if paused { return "Automatic Sync Paused" }
-        if !schedule.isOnline { return "Waiting to reconnect" }
-        if review || incoming || needsAttention { return "Waiting for review" }
+        if offline { return "Waiting to reconnect" }
+        if review || incoming { return "Waiting for review" }
+        if needsAttention { return "Automatic sync needs attention · Sync Now" }
         if busy { return "Automatic sync every \(interval) minutes" }
         guard let next = schedule.nextCheck(window: timer.id) else { return "Waiting for activity" }
         return next <= schedule.time ? "Waiting for a break in editing" : "Next check at " + when(next)
@@ -204,8 +214,12 @@ final class OverleafController {
         #if INSITUTEX_BUNDLED
         if editor.project == nil { editor.window.subtitle = ""; return }
         #endif
-        editor.window.subtitle = editor.project?.linked == true ? modeLabel + " · " + summary :
-            (Self.manualOnly ? Self.mode + " · Sync only on request" : "")
+        if editor.project?.linked == true {
+            let cadence = schedule.automaticEnabled(window: timer.id) ? " · Auto every \(interval) min" : ""
+            editor.window.subtitle = modeLabel + " · " + summary + cadence
+        } else {
+            editor.window.subtitle = Self.live ? Self.mode : ""
+        }
     }
 
     private var modeLabel: String {
@@ -215,14 +229,14 @@ final class OverleafController {
         let branch = status["branch"] as? String ?? ""
         return "\(label) · …\(url.suffix(8))" + (["main", "master"].contains(branch) ? " · " + branch : "")
         #else
-        guard Self.manualOnly, let branch = status["branch"] as? String,
+        guard Self.live, let branch = status["branch"] as? String,
               ["main", "master"].contains(branch) else { return Self.mode }
         return Self.mode + " · " + branch
         #endif
     }
 
     private var projectNotice: String {
-        guard Self.manualOnly, let url else { return "" }
+        guard Self.live, let url else { return "" }
         return modeLabel + "\n" + url
     }
 
@@ -256,7 +270,7 @@ final class OverleafController {
             }
             return false
         }
-        if command == "open" || command == "projects" { return !busy || fetching }
+        if command == "open" || command == "projects" { return canOpen }
         if command == "return" { return id != nil && (!busy || fetching) }
         if command == "pause" { item.title = connected && paused ? "Resume Sync" : "Pause Sync" }
         if command == "forget" { return !simulated && url != nil && !busy }
@@ -298,7 +312,7 @@ final class OverleafController {
         if let code = data["error"] as? String {
             if code == "auth", let address = fields["url"] as? String {
                 panels.rejected(address)
-                if Self.manualOnly && (op == "inspect" || op == "connect") {
+                if Self.live && (op == "inspect" || op == "connect") {
                     throw ExchangeProblem("openAuth")
                 }
             }
@@ -325,8 +339,11 @@ final class OverleafController {
         guard !closed, connected, let id, editor.project?.linked == true else { timer.stop(); return }
         schedule.configure(window: timer.id, project: id, automatic: automatic, minutes: interval,
                            paused: paused, blocked: review || incoming || needsAttention,
-                           retryUntil: status["retryUntil"] as? TimeInterval)
-        if !Self.manualOnly {
+                           retryUntil: status["retryUntil"] as? TimeInterval,
+                           lastSuccess: Self.live ? status["lastSuccess"] as? TimeInterval : nil,
+                           nextAutomatic: Self.live ? status["nextAutomatic"] as? TimeInterval : nil)
+        if Self.supportsScheduling {
+            timer.pathChanged = { [weak self] in self?.display() }
             timer.attach()
             timer.arm()
         }
@@ -353,6 +370,7 @@ final class OverleafController {
             case "offline": problem = "Offline · Sync Now to retry"
             case "server": problem = "Service unavailable · Saved locally"
             case "rateLimited": problem = "Sync limited · Saved locally"
+            case "credentialNeeded": problem = "Token needed · Sync Now"
             case "auth": problem = "Paused · Replace token"
             case "readOnly": problem = "Paused · Read-only access"
             case "missingGit": problem = "Git unavailable · Saved locally"
@@ -381,12 +399,18 @@ final class OverleafController {
         #else
         if command == "projects" { return false }
         #endif
-        return !manualOnly || ["open", "return", "status", "sync", "review", "pause",
-                               "replace", "forget", "disconnect"].contains(command)
+        if command == "next" || command == "interval.0" ||
+            OverleafSchedule.minutes.contains(where: { command == "interval.\($0)" }) {
+            return supportsScheduling
+        }
+        if command == "peer" || command == "connection" { return !live }
+        return ["open", "return", "status", "sync", "review", "pause",
+                "replace", "forget", "disconnect"].contains(command)
     }
 
     func perform(_ command: String) {
-        guard Self.allowed(command), !closed, !busy || fetching && ["open", "return"].contains(command) else { return }
+        guard Self.allowed(command), !closed,
+              !busy || (command == "return" && fetching) || (command == "open" && canOpen) else { return }
         timer.activity()
         let view = editor.web
         let opening = command == "open" || command == "projects"
@@ -433,8 +457,12 @@ final class OverleafController {
                         try accept(await request("configure", ["disconnect": true]))
                         panels.clearSession(url)
                     }
-                case "forget": if let url { _ = panels.forget(url) }
-                case "replace": if let url { _ = panels.credential(for: url, replace: true) }
+                case "forget":
+                    if let url, panels.forget(url), automatic { requireSignIn() }
+                case "replace":
+                    if let url, panels.credential(for: url, replace: true) != nil, automatic {
+                        requireSignIn(replacement: true)
+                    }
                 case "peer": try await editPeer()
                 default: return
                 }
@@ -448,6 +476,13 @@ final class OverleafController {
         }
     }
 
+    private func requireSignIn(replacement: Bool = false) {
+        needsAttention = true
+        problem = paused ? "Paused · Resume Sync, then Sync Now" :
+            (replacement ? "Sync Now to verify the new token" : "Token needed · Sync Now")
+        configureSchedule()
+    }
+
     private func setInterval(_ minutes: Int) async throws {
         guard connected, minutes == 0 || OverleafSchedule.minutes.contains(minutes) else { return }
         var options: Fields = ["automatic": minutes > 0]
@@ -455,12 +490,13 @@ final class OverleafController {
             options["intervalMinutes"] = minutes
             let firstSend = status["allowPush"] as? Bool != true
             if !automatic || firstSend {
-                guard panels.enableAutomatic(minutes: minutes, firstSend: firstSend) else { return }
-                if firstSend { try accept(await request("configure", ["allowPush": true])) }
+                guard panels.enableAutomatic(minutes: minutes, firstSend: firstSend, project: projectNotice) else { return }
+                if firstSend { options["allowPush"] = true }
             }
         }
+        let configured = try await request("configure", options)
         needsAttention = false
-        try accept(await request("configure", options))
+        try accept(configured)
     }
 
     private func open(_ destination: String) async throws {
@@ -523,10 +559,10 @@ final class OverleafController {
     }
 
     private var mayCheck: Bool {
-        guard !Self.manualOnly, !closed, !leaving, editor.ready, editor.project?.linked == true, connected, automatic, !paused,
+        guard Self.supportsScheduling, !closed, !leaving, editor.ready, editor.project?.linked == true, connected, automatic, !paused,
               !review, !incoming, !needsAttention, !editor.dialog, editor.settings == nil,
               NSApp.modalWindow == nil, editor.window.attachedSheet == nil,
-              schedule.isOnline, !schedule.isSleeping else { return false }
+              !offline, !schedule.isSleeping else { return false }
         return timer.visible
     }
 
@@ -553,7 +589,7 @@ final class OverleafController {
     }
 
     private func sync(whileLeaving: Bool = false, background: Bool = false) async throws {
-        guard !Self.manualOnly || !background else { throw ExchangeProblem("disabled") }
+        guard Self.supportsScheduling || !background else { throw ExchangeProblem("disabled") }
         guard !closed else { throw CancellationError() }
         guard connected, !paused else { throw ExchangeProblem("paused") }
         guard schedule.isOnline else { throw ExchangeProblem("offline") }
@@ -572,7 +608,7 @@ final class OverleafController {
         do {
             try await exchange(whileLeaving: whileLeaving, background: background)
             if !background { needsAttention = false; configureSchedule() }
-            outcome = .success
+            outcome = background && status["deferred"] as? Bool == true ? .deferred : .success
         } catch {
             let failure = error as? ExchangeProblem
             switch failure?.code {
@@ -596,10 +632,17 @@ final class OverleafController {
         let captured = try await capture(lock: false, background: background)
         var fields: Fields = ["url": url, "background": background, "version": captured]
         if background {
-            // Only the built-in samples can be scheduled. No Keychain or
-            // credential dialog, even on a simulated authentication error.
             guard mayCheck else { throw ExchangeProblem("editing") }
+            #if INSITUTEX_OVERLEAF
+            guard let token = panels.backgroundCredential(for: url) else {
+                throw ExchangeProblem("credentialNeeded")
+            }
+            fields["token"] = token
+            #elseif INSITUTEX_OVERLEAF_PILOT
+            throw ExchangeProblem("disabled")
+            #else
             fields["token"] = "offline-demo"
+            #endif
         } else {
             guard let token = panels.credential(for: url) else { throw CancellationError() }
             fields["token"] = token
@@ -626,6 +669,7 @@ final class OverleafController {
             if leaving && !whileLeaving { throw CancellationError() }
             if !background { panels.authenticated(url) }
             try accept(result)
+            if background && result["deferred"] as? Bool == true { return }
             if review {
                 if !background && status["ready"] as? Bool != true { try await reviewChanges() }
                 return

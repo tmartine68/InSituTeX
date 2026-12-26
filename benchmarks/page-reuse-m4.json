@@ -1,0 +1,28 @@
+{
+  "device": "Apple Silicon M4 Pro",
+  "macOS": "27.2.1",
+  "date": "2026-12-25",
+  "baseline": "1e04b98",
+  "baselineSamples": "overleaf-typing-m4.json, after",
+  "test": "INSITUTEX_LATENCY_TEST=1 .venv/bin/python -B macos/test-overleaf-projects.py",
+  "fixture": "Disconnected synthetic 21-page ACS project in the native WebKit test app, one included chapter, inline note, BibTeX and 1.5 spacing.",
+  "measurement": "Times in ms from dispatch to the second animation frame. Feedback uses provisional ink. Settled is measured from the last key after the exact layout. Requests are [start,end] offsets from first key including local save. The burst has ten characters at nominal 190 ms intervals.",
+  "order": "Three X insertion and erase pairs, split and join, one burst, then five previously unseen revisions appending the letters of value. The first X changes the shared PDF font.",
+  "breakdown": "convertMs measures both PDF conversions in parallel, excluding work already done while waiting for input. pageMs includes checking clean page dependencies, rasterizing and extracting search text. mapMs includes SyncTeX, equation geometry, tagged PDF checks, source verification and digest generation. Counts of reused pages and traces are independent of the number of updated source maps.",
+  "samples": [
+    {"label":"insert","feedbackMs":50,"settledMs":500,"totalMs":500,"pages":21,"updated":7,"backendMs":268,"checkpoint":true,"texMs":18,"prefix":12,"convertMs":45,"pageMs":130,"mapMs":72,"reusedPages":0,"reusedTraces":0,"requests":[[73,427]]},
+    {"label":"erase","feedbackMs":49,"settledMs":350,"totalMs":350,"pages":21,"updated":7,"backendMs":118,"checkpoint":true,"texMs":17,"prefix":12,"convertMs":43,"pageMs":26,"mapMs":27,"reusedPages":20,"reusedTraces":21,"requests":[[73,281]]},
+    {"label":"insert","feedbackMs":50,"settledMs":350,"totalMs":350,"pages":21,"updated":7,"backendMs":123,"checkpoint":true,"texMs":17,"prefix":12,"convertMs":46,"pageMs":25,"mapMs":30,"reusedPages":20,"reusedTraces":21,"requests":[[72,281]]},
+    {"label":"erase","feedbackMs":34,"settledMs":341,"totalMs":341,"pages":21,"updated":7,"backendMs":120,"checkpoint":true,"texMs":17,"prefix":12,"convertMs":46,"pageMs":26,"mapMs":27,"reusedPages":20,"reusedTraces":21,"requests":[[72,277]]},
+    {"label":"insert","feedbackMs":49,"settledMs":350,"totalMs":350,"pages":21,"updated":7,"backendMs":125,"checkpoint":true,"texMs":17,"prefix":12,"convertMs":46,"pageMs":26,"mapMs":30,"reusedPages":20,"reusedTraces":21,"requests":[[72,284]]},
+    {"label":"erase","feedbackMs":49,"settledMs":358,"totalMs":358,"pages":21,"updated":7,"backendMs":129,"checkpoint":true,"texMs":24,"prefix":12,"convertMs":44,"pageMs":26,"mapMs":28,"reusedPages":20,"reusedTraces":21,"requests":[[72,288]]},
+    {"label":"split","feedbackMs":null,"settledMs":341,"totalMs":341,"pages":21,"updated":7,"backendMs":172,"checkpoint":true,"texMs":17,"prefix":12,"convertMs":45,"pageMs":25,"mapMs":77,"reusedPages":20,"reusedTraces":0,"requests":[[2,266]]},
+    {"label":"join","feedbackMs":null,"settledMs":284,"totalMs":284,"pages":21,"updated":7,"backendMs":130,"checkpoint":true,"texMs":17,"prefix":12,"convertMs":45,"pageMs":26,"mapMs":36,"reusedPages":20,"reusedTraces":21,"requests":[[2,220]]},
+    {"label":"burst","feedbackMs":50,"settledMs":482,"totalMs":2200,"pages":21,"updated":7,"backendMs":129,"checkpoint":true,"texMs":18,"prefix":12,"convertMs":48,"pageMs":26,"mapMs":32,"reusedPages":20,"reusedTraces":20,"requests":[[73,291],[1929,2127]]},
+    {"label":"continue","feedbackMs":50,"settledMs":358,"totalMs":358,"pages":21,"updated":7,"backendMs":131,"checkpoint":true,"texMs":21,"prefix":12,"convertMs":47,"pageMs":26,"mapMs":33,"reusedPages":20,"reusedTraces":20,"requests":[[73,290]]},
+    {"label":"continue","feedbackMs":50,"settledMs":358,"totalMs":358,"pages":21,"updated":7,"backendMs":126,"checkpoint":true,"texMs":17,"prefix":12,"convertMs":46,"pageMs":26,"mapMs":32,"reusedPages":20,"reusedTraces":20,"requests":[[73,283]]},
+    {"label":"continue","feedbackMs":49,"settledMs":358,"totalMs":358,"pages":21,"updated":7,"backendMs":127,"checkpoint":true,"texMs":17,"prefix":12,"convertMs":47,"pageMs":26,"mapMs":32,"reusedPages":20,"reusedTraces":20,"requests":[[72,284]]},
+    {"label":"continue","feedbackMs":50,"settledMs":358,"totalMs":358,"pages":21,"updated":7,"backendMs":127,"checkpoint":true,"texMs":17,"prefix":12,"convertMs":46,"pageMs":26,"mapMs":34,"reusedPages":20,"reusedTraces":20,"requests":[[72,288]]},
+    {"label":"continue","feedbackMs":50,"settledMs":367,"totalMs":367,"pages":21,"updated":7,"backendMs":130,"checkpoint":true,"texMs":18,"prefix":12,"convertMs":47,"pageMs":27,"mapMs":34,"reusedPages":20,"reusedTraces":20,"requests":[[73,291]]}
+  ]
+}

@@ -8,11 +8,13 @@ from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 import re
+import struct
 import subprocess
 import tempfile
 import time
 from unicodedata import normalize
 from zipfile import ZipFile
+import zlib
 
 import pymupdf
 
@@ -20,6 +22,7 @@ from bibliography import auxiliary, job_name, prepare, tex_pass
 from bridge import MAIN, check_page_count
 from equations import regions
 from checkpoint import Restart, supports
+from page_cache import PageKeys, Revision
 from project_inputs import dependencies
 from project_paths import TEXT_SUFFIXES, ensure_render_paths, validate_paths
 from prose import compile_tags, map_prose
@@ -136,26 +139,96 @@ def page_text(page,search):
     return geometry
 
 
-def collect(folder,diagnostic,root,files,previous,records,sync):
+TARGETS = ('hits','equations','citations','captions','cells','figures','comments','search')
+
+
+def page_png(pix):
+    """Lossless RGB scanlines. Favor fast compression for interactive pages."""
+    if pix.n!=3 or pix.alpha or pix.stride!=3*pix.width:
+        return pix.tobytes('png')
+
+    def chunk(kind,data):
+        return (struct.pack('>I',len(data))+kind+data+
+                struct.pack('>I',zlib.crc32(data,zlib.crc32(kind))))
+
+    # Filter 0 keeps the original RGB bytes. Blank areas and repeated
+    # glyphs compress well even at zlib's fastest level.
+    pixels,stride = pix.samples_mv,pix.stride
+    rows = b'\0'+b'\0'.join(pixels[i:i+stride] for i in range(0,len(pixels),stride))
+    header = struct.pack('>IIBBBBB',pix.width,pix.height,8,2,0,0,0)
+    dpi = struct.pack('>IIB',round(pix.xres/.0254),round(pix.yres/.0254),1)
+    return (b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',header)+chunk(b'pHYs',dpi)+
+            chunk(b'IDAT',zlib.compress(rows,1))+chunk(b'IEND',b''))
+
+
+def mapping_digest(item,i,cache,prior):
+    # Cached extraction and verified hit rows are read-only. Require the
+    # very same rows, in order, including the source fields. Even one
+    # rebased offset creates a new row. Compare smaller object and equation
+    # lists as serialized JSON to preserve numeric representation exactly.
+    if cache:
+        hits = item['hits']
+        rest = json.dumps([item[k] for k in ('width','height',*TARGETS)
+                           if k not in ('hits','search')],separators=(',',':'))
+        for old in prior:
+            if i>=len(old.digests):
+                continue
+            entry = old.digests[i]
+            search,rows,metadata,digest = entry
+            if (search is item['search'] and metadata==rest and len(hits)==len(rows)
+                    and all(a is b for a,b in zip(hits,rows))):
+                cache.digests.append(entry)
+                return digest
+    geometry = [item[k] for k in ('width','height',*TARGETS)]
+    digest = sha256(json.dumps(geometry,separators=(',',':')).encode()).hexdigest()
+    if cache:
+        cache.digests.append((item['search'],tuple(hits),rest,digest))
+    return digest
+
+
+def collect(folder,diagnostic,root,files,previous,records,sync,session=None,stats=None):
     output = folder/(job_name(root)+'.pdf')
-    targets = ('hits','equations','citations','captions','cells','figures','comments','search')
     pages,frames = [],[]
+    cache = prior = None
+    if session:
+        cache,prior = Revision(),session.page_cache
+        stats.update(reusedPages=0,reusedTraces=0)
+    started = time.monotonic()
     with pymupdf.open(output) as document:
         check_page_count(len(document))
+        keys = PageKeys(document) if cache else None
         for page in document:
             if max(page.rect.width,page.rect.height)>1500:
                 raise ValueError('Page too large for project mode.')
-            pix = page.get_pixmap(matrix=pymupdf.Matrix(1.6,1.6))
             item = dict(width=page.rect.width,height=page.rect.height)
-            item.update({key:[] for key in targets})
+            item.update({key:[] for key in TARGETS})
             old = previous[page.number] if page.number<len(previous) else None
-            # Compare actual RGB samples, including embedded figures and
-            # fonts. Reused images never imply reused source mappings.
-            item['pixels'] = sha256(pix.samples_mv).hexdigest()
-            if not isinstance(old,dict) or old.get('pixels')!=item['pixels']:
-                item['image'] = 'data:image/png;base64,'+base64.b64encode(pix.tobytes('png')).decode()
+            have = old.get('pixels') if isinstance(old,dict) else None
+            key = keys.key(page) if keys else None
+            if cache:
+                cache.keys.append(key)
+            saved = next((r.pages[page.number,key] for r in prior
+                          if (page.number,key) in r.pages),None) if key else None
+            if saved and saved[0]==have:
+                item['pixels'],item['search'],geometry = saved
+                stats['reusedPages'] += 1
+            else:
+                # The browser may be several revisions behind. Rasterize
+                # when it needs the image, even on a server-side cache hit.
+                pix = page.get_pixmap(matrix=pymupdf.Matrix(1.6,1.6))
+                item['pixels'] = sha256(pix.samples_mv).hexdigest()
+                if have!=item['pixels']:
+                    item['image'] = 'data:image/png;base64,'+base64.b64encode(page_png(pix)).decode()
+                geometry = page_text(page,item['search'])
+            if cache:
+                cache.characters += len(geometry)
+                if key:
+                    cache.pages[page.number,key] = item['pixels'],item['search'],geometry
             pages.append(item)
-            frames.append(dict(boxes=[],geometry=page_text(page,item['search'])))
+            frames.append(dict(boxes=[],geometry=geometry))
+    if cache:
+        stats['pageMs'] = round((time.monotonic()-started)*1000)
+        started = time.monotonic()
     tags = sync_boxes(sync, files, frames)
     for name,raw in files.items():
         if not name.endswith('.tex') or name not in tags.values():
@@ -167,7 +240,7 @@ def collect(folder,diagnostic,root,files,previous,records,sync):
             page['equations'].extend([*box,name] for box in boxes
                 if box[2]>page['height']*.08 and box[4]<page['height']*.92)
     try:
-        map_prose(records,output,diagnostic/output.name,pages)
+        map_prose(records,output,diagnostic/output.name,pages,cache,prior,stats)
     except (subprocess.TimeoutExpired, OSError, ValueError, RuntimeError):
         # A failed diagnostic pass must never replace the clean pages.
         for page in pages:
@@ -177,14 +250,111 @@ def collect(folder,diagnostic,root,files,previous,records,sync):
             page['cells'].clear()
             page['figures'].clear()
             page['comments'].clear()
+        if cache:
+            cache.traces.clear()
+            cache.verified.clear()
     for i,item in enumerate(pages):
-        geometry = [item[k] for k in ('width','height',*targets)]
-        item['mapping'] = sha256(json.dumps(geometry,separators=(',',':')).encode()).hexdigest()
+        item['mapping'] = mapping_digest(item,i,cache,prior)
+    if cache:
+        stats['mapMs'] = round((time.monotonic()-started)*1000)
+        cache.retain(session.page_cache)
+    return pages
+
+
+def shifted_hits(before, after):
+    """Prove an entire hit array is one UTF-16 translation in one file."""
+    if len(before)!=len(after) or not before:
+        return None
+    file = before[0][5]
+    delta = after[0][0]-before[0][0]
+    if not delta:
+        return None
+    for a,b in zip(before,after):
+        if (a[5]!=file or len(a)!=len(b) or len(a) not in (7,8) or
+                a[0]+delta!=b[0] or a[1:7]!=b[1:7] or
+                (len(a)==8 and a[7]+delta!=b[7])):
+            return None
+    return dict(file=file,delta=delta)
+
+
+def pack_shifts(pages,previous,base,cache):
+    """Keep only the map fields required for a future exact comparison."""
+    cache.shift_base = [(p['mapping'],p['pixels'],p['search'],p['hits']) for p in pages]
+    count = 0
+    for item,old,(mapping,pixels,search,hits) in zip(pages,previous,base):
+        if (not isinstance(old,dict) or old.get('mapping')!=mapping or
+                old.get('pixels')!=pixels or item['pixels']!=pixels or
+                item['mapping']==mapping or item['search']!=search):
+            continue
+        shift = shifted_hits(hits,item['hits'])
+        if shift:
+            item['shift'] = dict(shift,base=mapping)
+            # Object targets may have independent offsets. Always send
+            # the freshly verified arrays for these, even if now empty.
+            del item['hits'],item['search']
+            count += 1
+    return count
+
+
+def omit_unchanged_maps(pages,previous):
+    # Transmission and client-side reuse always require exact mapping hashes.
+    for i,item in enumerate(pages):
         old = previous[i] if i<len(previous) else None
         if isinstance(old,dict) and old.get('mapping')==item['mapping']:
-            for key in targets:
+            for key in TARGETS:
                 del item[key]
-    return pages
+
+
+def same_layout(stock, candidate):
+    """Calibrate the checkpoint engine against the independent stock page.
+
+    XeTeX builds can differ by a fraction of a point horizontally even
+    with identical RGB samples. Compare only X coordinates numerically.
+    Source identities, runs, offsets, object metadata and rows remain exact.
+    Never use this comparison to infer the provenance of a later edit.
+    """
+    if stock['pixels'] != candidate['pixels']:
+        return False
+    if stock['mapping'] == candidate['mapping']:
+        return True
+    if any(stock[k]!=candidate[k] for k in ('width','height',*TARGETS)
+           if k not in ('hits','equations','search')):
+        return False
+    for key, tolerance in (('hits',0.020001), ('equations',1/65536)):
+        if len(stock[key])!=len(candidate[key]):
+            return False
+        for a,b in zip(stock[key],candidate[key]):
+            if (a[0]!=b[0] or a[2]!=b[2] or a[4:]!=b[4:] or
+                    not (abs(a[1]-b[1])<=tolerance and abs(a[3]-b[3])<=tolerance)):
+                return False
+    # The printed search index quantizes X edges to tenths of a point.
+    if len(stock['search'])!=len(candidate['search']):
+        return False
+    for a,b in zip(stock['search'],candidate['search']):
+        if (a[:3]!=b[:3] or len(a[3])!=len(b[3]) or
+                not all(abs(x-y)<=0.100001 for x,y in zip(a[3],b[3]))):
+            return False
+    return True
+
+
+def calibrate(stock,check,session):
+    if len(check)!=len(stock) or not all(map(same_layout,stock,check)):
+        session.close()
+        return
+    # Preserve the independent map on the few pages with rounding noise.
+    # Require both original candidate digests at the same physical page
+    # before reusing it. Never infer a shifted source offset from pixels.
+    for i,(p,q) in enumerate(zip(stock,check)):
+        if p['mapping']!=q['mapping'] and len(session.calibration)<8:
+            session.calibration[i,q['pixels'],q['mapping']] = {
+                k:p[k] for k in ('width','height',*TARGETS,'mapping')}
+
+
+def restore_calibration(pages,session):
+    for i,p in enumerate(pages):
+        original = session.calibration.get((i,p['pixels'],p['mapping']))
+        if original:
+            p.update(original)
 
 
 RECOVERABLE = (Restart, OSError, subprocess.SubprocessError, ValueError, RuntimeError)
@@ -229,10 +399,8 @@ def stock(root,files,previous,pdf,session=None):
                 compiled = prime.result()
                 if not records or auxiliary(folder)!=seed:
                     raise Restart('unstable first pass')
-                keys = [dict(pixels=p['pixels'],mapping=p['mapping']) for p in pages]
-                check,_ = resumed(compiled,root,files,keys)
-                if len(check)!=len(keys) or any('image' in p or 'hits' in p for p in check):
-                    session.close()
+                check,_ = resumed(compiled,root,files,pages,session)
+                calibrate(pages,check,session)
             except RECOVERABLE:
                 session.close()
         if re.search(rb"Warning: Citation .* undefined",log) and not warnings:
@@ -242,10 +410,10 @@ def stock(root,files,previous,pdf,session=None):
         return pages,warnings,log.count(b'LaTeX Warning: Float too large for page')
 
 
-def resumed(compiled,root,files,previous):
+def resumed(compiled,root,files,previous,session=None):
     folder,diagnostic,records,stats = compiled
     sync = folder/(job_name(root)+'.synctex')
-    return collect(folder,diagnostic,root,files,previous,records,sync),stats
+    return collect(folder,diagnostic,root,files,previous,records,sync,session,stats),stats
 
 
 def render_project(project, source, pdf=False, session=None):
@@ -269,10 +437,13 @@ def render_project(project, source, pdf=False, session=None):
     warnings = []
     stats = None
     oversized = 0
+    compact = project.get('shiftMaps') is True and session is not None
+    base = session.page_cache[0].shift_base if compact and session.page_cache else []
     kind = session.edit_kind(root,files) if session else None
     if kind:
         try:
-            pages,stats = resumed(session.compile(files,kind),root,files,previous)
+            pages,stats = resumed(session.compile(files,kind),root,files,previous,session)
+            restore_calibration(pages,session)
         except RECOVERABLE:
             session.close()
     if pages is None:
@@ -284,6 +455,11 @@ def render_project(project, source, pdf=False, session=None):
             if session:
                 session.close()
             raise
+    if compact and session.page_cache:
+        shifted = pack_shifts(pages,previous,base,session.page_cache[0])
+        if stats is not None:
+            stats['shiftedPages'] = shifted
+    omit_unchanged_maps(pages,previous)
     return dict(pages=pages,hash=sha256(source.encode()).hexdigest(),checkpoint=stats,warnings=warnings,
                 oversizedFloats=oversized,
                 ms=round((time.monotonic()-start)*1000),sequence=0)

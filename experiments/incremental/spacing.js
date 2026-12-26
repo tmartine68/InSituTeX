@@ -36,6 +36,7 @@ const documentSpacing=(()=>{
     const tokens=/\\([a-zA-Z@]+)|\\[^\r\n]|%[^\r\n]*|[{}]/g;
     const inputs=[];
     let depth=0, group=0, conditional=0, begin, setting, option, loaded=false;
+    let acs=false, afterBegin, ignored;
     for (const match of source.matchAll(tokens)) {
       const [token,name]=match, start=match.index;
       if (token==='{') { depth++; continue; }
@@ -48,8 +49,18 @@ const documentSpacing=(()=>{
         const opening=/^\\begin\s*\{document\}/.exec(source.slice(start));
         if (!opening || conditional || fragment) return;
         begin=start;
+        const end=start+opening[0].length;
+        if (acs) {
+          // achemso.cls loads setspace and resets spacing at document start.
+          // A legacy preset is ineffective. Leave it alone until the user
+          // chooses a preset, including the same one that was ignored.
+          if (setting && option) return;
+          ignored=setting??option;
+          setting=option=undefined;
+          afterBegin=end;
+        }
         // A directive immediately following \begin{document} is also global.
-        const at=skip(source,start+opening[0].length);
+        const at=skip(source,end);
         const body=directive(source,at);
         if (body) {
           if (setting) return;
@@ -66,11 +77,26 @@ const documentSpacing=(()=>{
         const input=/^\\input\s*\{(?:\.\/)?([^{}\\%]+)\}/.exec(source.slice(start));
         if (input) inputs.push(/\.(tex|sty|cls)$/.test(input[1])?input[1]:input[1]+'.tex');
       }
-      if (['usepackage','RequirePackage','LoadClass','documentclass'].includes(name)) {
+      if (name==='documentclass' && !conditional) {
+        // ACS templates often comment out individual journal options.
+        let at=skip(source,start+token.length);
+        if (source[at]==='[') {
+          const opts=/^\[(?:[^\]\\%]|\\[^\r\n]|%[^\r\n]*)*\]/.exec(source.slice(at));
+          if (!opts) return;
+          at=skip(source,at+opts[0].length);
+        }
+        const cls=/^\{([^{}%]+)\}/.exec(source.slice(at));
+        if (cls) {
+          inputs.push(...localPackageFiles(name,cls[1]));
+          acs=cls[1].trim()==='achemso';
+        }
+        continue;
+      }
+      if (['usepackage','RequirePackage','LoadClass'].includes(name)) {
         const pkg=/^\\[a-zA-Z]+\s*(?:\[([^\]%]*)\]\s*)?\{([^{}%]+)\}/.exec(source.slice(start));
         if (!pkg) continue;
         if (!conditional) inputs.push(...localPackageFiles(name,pkg[2]));
-        if (name==='documentclass' || name==='LoadClass' ||
+        if (name==='LoadClass' ||
             !pkg[2].split(',').some(n=>n.trim()==='setspace')) continue;
         if (conditional) return;
         loaded=true;
@@ -103,7 +129,7 @@ const documentSpacing=(()=>{
     }
     if (begin===undefined && !fragment) return;
     const active=setting??option;
-    return {begin,active,value:active?.value??'original',loaded,inputs};
+    return {begin,afterBegin,ignored,active,value:active?.value??'original',loaded,inputs};
   }
 
   function hasPackage(info,files,root) {
@@ -137,6 +163,12 @@ const documentSpacing=(()=>{
     return {start,end,value:values[m[1]],remove};
   }
 
+  function splice(source,start,end,text) {
+    const shift=text.length-(end-start);
+    return {source:source.slice(0,start)+text+source.slice(end),
+      map:offset=>offset<start?offset:offset>=end?offset+shift:start};
+  }
+
   function change(files,root,value) {
     const source=files[root], info=inspect(source);
     if (info.error) throw Error(info.error);
@@ -153,6 +185,13 @@ const documentSpacing=(()=>{
       text=active.option?options[value]:commands[value];
       // A braced \setstretch{1} may touch the first word in the body.
       if (!active.option && value!=='1' && /^[a-zA-Z@]/.test(source.slice(end))) text+=' ';
+    } else if (info.afterBegin!==undefined) {
+      // Keep a trailing comment next to \begin{document}. If the body
+      // starts on the same line, make room before its first token.
+      const tail=/^[ \t]*(?:%[^\r\n]*)?(\r\n?|\n)/.exec(source.slice(info.afterBegin));
+      const nl=tail?.[1]??source.match(/\r\n?|\n/)?.[0]??'\n';
+      start=end=info.afterBegin+(tail?.[0].length??0);
+      text=(tail?'':nl)+commands[value]+nl;
     } else {
       // Reuse a package declared in the main file or a preamble input.
       // Stage both additions as one splice and one document undo step.
@@ -162,11 +201,17 @@ const documentSpacing=(()=>{
       const pkg=hasPackage(info,files,root)?'':'\\usepackage{setspace}'+nl;
       text=prefix+pkg+commands[value]+nl;
     }
-    const next=source.slice(0,start)+text+source.slice(end);
-    const after=inspect(next);
+    let patch=splice(source,start,end,text);
+    if (info.ignored && !active) {
+      // Apply the later edit first so the preamble offsets stay valid.
+      // Translate caret, selection and reading position through both edits.
+      const inserted=patch;
+      const removed=splice(inserted.source,...info.ignored.remove,'');
+      patch={source:removed.source,map:offset=>removed.map(inserted.map(offset))};
+    }
+    const after=inspect(patch.source);
     if (after.error || after.value!==value) throw Error(ambiguous);
-    const shift=text.length-(end-start);
-    return {source:next,map:offset=>offset<start?offset:offset>=end?offset+shift:start};
+    return patch;
   }
 
   return {inspect,change};

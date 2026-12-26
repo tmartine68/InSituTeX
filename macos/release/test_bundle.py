@@ -1,4 +1,4 @@
-"""Verify the manual-sync release boundary without building or signing an app."""
+"""Verify the Overleaf sync release boundary without building or signing an app."""
 from pathlib import Path
 import plistlib
 from tempfile import TemporaryDirectory
@@ -17,8 +17,9 @@ class LocalBundleTests(unittest.TestCase):
         self.runtime = self.contents/'Resources/runtime'
         self.executable = self.contents/'MacOS/In Situ TeX'
         self.executable.parent.mkdir(parents=True)
-        self.manual = 'Open from Overleaf… overleaf.projects overleaf_worker.py project_worker.py'.encode()
-        self.executable.write_bytes(self.manual)
+        self.client = ('Open from Overleaf… overleaf.projects overleaf.interval.0 '
+                       'Enable automatic sync for this project? overleaf_worker.py project_worker.py').encode()
+        self.executable.write_bytes(self.client)
         self.info = {'CFBundleIdentifier': 'io.github.tmartine68.InSituTeX',
                      'CFBundleExecutable': self.executable.name}
         self.plist = self.contents/'Info.plist'
@@ -79,14 +80,16 @@ class LocalBundleTests(unittest.TestCase):
 
     @patch('signing.sign_app')
     def test_development_entry_points_block_signing(self, sign):
-        for marker in ['overleaf.interval.', 'overleaf.connection', 'Edit Simulated Collaborator',
+        for marker in ['overleaf.connection', 'Edit Simulated Collaborator',
                        '--pilot', '--simulate', '--test-overleaf-projects', 'local.pagetex.overleaf.live']:
             with self.subTest(marker=marker), self.assertRaisesRegex(ValueError, 'entry point'):
-                self.executable.write_bytes(self.manual + marker.encode())
+                self.executable.write_bytes(self.client + marker.encode())
                 bundle.verify_and_sign(self.app)
-        self.executable.write_bytes(b'Local editor')
-        with self.assertRaisesRegex(ValueError, 'manual Overleaf client'):
-            bundle.verify_and_sign(self.app)
+        for client in [b'Local editor', self.client.replace(b'overleaf.interval.0', b''),
+                       self.client.replace(b'Enable automatic sync for this project?', b'')]:
+            self.executable.write_bytes(client)
+            with self.assertRaisesRegex(ValueError, 'native Overleaf client'):
+                bundle.verify_and_sign(self.app)
         sign.assert_not_called()
 
     def test_private_files_even_outside_editor(self):

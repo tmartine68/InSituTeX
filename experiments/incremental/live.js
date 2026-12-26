@@ -5,6 +5,7 @@ const undoStack = [], redoStack = [];
 let doc = {source:'', name:'sample.tex', cursor:null}, sample, saved='';
 let revision = 0, rendered = -1, inFlight = false, exporting = false;
 let positions = new Map(), filePositions = new Map(), ends = new Map(), timer, typingTimer;
+let typingDue=0;
 // Each verified glyph contributes two edges. A shared edge is only one stop.
 let lines=[], stops=[], byOffset=new Map(), preferredX=null;
 const pendingKeys=[];
@@ -87,12 +88,20 @@ function edit(next, stack=undoStack, prepared, reflow) {
   // Keep the short explanation readable while the rest of a word is typed.
   if ($('notice').textContent!==literalNotice) notice('');
   status('busy','Typesetting…');
+  // Start the first project edit immediately. Coalesce typing that
+  // outruns rendering and bypass this timer for explicit navigation.
+  const typing=usesProjectEngine() && doc.cursor && !doc.cursor.awaitingLayout &&
+    stack===undoStack && !prepared && !reflow;
+  const pause=typingTimer || inFlight || pendingKeys.length ? 120 : 0;
+  typingDue=typing ? performance.now()+pause : 0;
+  if (!inFlight) scheduleRender(prepared,reflow);
+}
+function scheduleRender(prepared,reflow) {
   clearTimeout(typingTimer);
-  // A project render runs three XeLaTeX passes. Coalesce a typing burst
-  // while still applying and recording each source splice immediately.
-  if (!inFlight && usesProjectEngine() && doc.cursor && stack===undoStack && !prepared && !reflow)
-    typingTimer=setTimeout(()=>render(),160);
-  else if (!inFlight) render(prepared,reflow);
+  const wait=typingDue-performance.now();
+  if (wait>0 && !(pendingKeys.length && needsLayout(pendingKeys[0][0])))
+    typingTimer=setTimeout(()=>render(),wait);
+  else render(prepared,reflow);
 }
 function change(source,cursor=null,name=doc.name,prepared,project=doc.project,reflow) {
   if (!cursor) pendingKeys.length=0;
@@ -139,18 +148,37 @@ function post(url,source,revision,previous,project=doc.project) {
   if (project && doc.name.endsWith('.bib'))
     project={...project,files:{...project.files,[doc.name]:''}};
   return fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},
-                    body:JSON.stringify({source,revision,project:project?{...project,active:doc.name,previous}:null})});
+                    body:JSON.stringify({source,revision,project:project?
+                      {...project,active:doc.name,previous,shiftMaps:url==='/render'}:null})});
+}
+function expandShift(p,old) {
+  const {file,delta,base}=p.shift;
+  if (!base || old?.mapping!==base || old.pixels!==p.pixels || !Array.isArray(old.hits) ||
+      !Number.isSafeInteger(delta) || !delta || !file || p.hits || p.search)
+    throw Error('The previous page map is unavailable. Apply the source again.');
+  p.search=old.search;
+  p.hits=old.hits.map(hit=>{
+    if (hit[5]!==file || hit[0]+delta<0 || (hit.length!==7 && hit.length!==8))
+      throw Error('Mismatched character positions. Apply the source again.');
+    const next=hit.slice();
+    next[0]+=delta;
+    if (next.length===8) next[7]+=delta;
+    return next;
+  });
 }
 async function typeset(source,r,project=doc.project) {
+  const current=r===revision;
   const base=usesProjectEngine(source,project) && pageLayout;
   const previous=base ? base.data.pages.map(({pixels,mapping})=>({pixels,mapping})) : undefined;
   const data=await (await post('/render',source,r,previous,project)).json();
+  if (current && r!==revision) throw Error('Superseded page');
   if (data.error) throw Error(data.error);
   const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(source))),
                         b=>b.toString(16).padStart(2,'0')).join('');
   if (data.revision!==r || data.hash!==hash) throw Error('Unverified page. Apply the source again.');
   const images=await Promise.all(data.pages.map(async (p,i)=>{
     const old=base?.data?.pages[i];
+    if (p.shift) expandShift(p,old);
     if (!p.hits) {
       if (!old?.mapping || p.mapping!==old.mapping) throw Error('Missing page map. Apply the source again.');
       p.hits=old.hits;
@@ -176,6 +204,8 @@ async function typeset(source,r,project=doc.project) {
 }
 async function render(prepared,reflow) {
   clearTimeout(typingTimer);
+  typingTimer=null;
+  typingDue=0;
   const r=revision, source=doc.source;
   inFlight=true;
   try {
@@ -199,7 +229,8 @@ async function render(prepared,reflow) {
       const prefix=cp.passes===0?'Reused the verified typeset document':
         cp.prefix ? 'Reused '+cp.prefix+' completed page'+(cp.prefix===1?'':'s') : 'Reused the preamble';
       const detail=cp.citation && cp.passes>1?' Rebuilt the bibliography and refreshed labels across the document.':'';
-      $('status').title=prefix+'.'+detail+' TeX took '+cp.texMs+' ms before PDF conversion and mapping.';
+      const timing=cp.mapMs==null?'':` PDF conversion took ${cp.convertMs??0} ms, page rendering ${cp.pageMs} ms and source mapping ${cp.mapMs} ms. Reused ${cp.reusedPages} page images and ${cp.reusedTraces} glyph traces.`;
+      $('status').title=prefix+'.'+detail+' TeX took '+cp.texMs+' ms before PDF conversion and mapping.'+timing;
     }
     if (data.warnings?.length) {
       $('status').textContent+=' · Citation warning';
@@ -226,35 +257,84 @@ async function render(prepared,reflow) {
     notice(e.message,true);
   } finally {
     inFlight=false;
-    if (r!==revision) render();
+    if (r!==revision) scheduleRender();
     else if (rendered===revision) {
-      while (pendingKeys.length && rendered===revision) applyKey(...pendingKeys.shift());
+      // Type a queued word as one burst within the fresh cursor bounds.
+      // Only actions that need new glyphs should wait for another render.
+      while (pendingKeys.length && !needsLayout(pendingKeys[0][0])) applyKey(...pendingKeys.shift());
     }
   }
 }
 function place(el,p,x,y,w,h) {
   el.style.cssText='left:'+100*x/p.width+'%;top:'+100*y/p.height+'%;width:'+100*w/p.width+'%;height:'+100*h/p.height+'%';
 }
+// A changed paragraph often leaves the earlier and later lines in place.
+// Retain only hit elements with the same box and file. The current map
+// always supplies both source edges, even for a visually identical page.
+function reusableHits(entries,p) {
+  if (!entries.length) return;
+  const before=entries[0][1].p;
+  if (before.width!==p.width || before.height!==p.height) return;
+  function same(i,j) {
+    const g=entries[i][1], [,x,y,right,bottom,file]=p.hits[j];
+    return g.x===x && g.y===y && g.right===right && g.bottom===bottom && before.hits[i][5]===file;
+  }
+  const n=entries.length,m=p.hits.length,limit=Math.min(n,m);
+  let start=0,tail=0;
+  while (start<limit && same(start,start)) start++;
+  while (start+tail<limit && same(n-1-tail,m-1-tail)) tail++;
+  if (start || tail) return {start,tail};
+}
 function draw(data,images,placeDefaultCaret,revealCaret) {
   let updated=0;
-  function register(offset,g,name) {
-    if (!filePositions.has(name)) filePositions.set(name,new Map());
-    filePositions.get(name).set(offset,g);
+  let currentName, currentPositions;
+  function register(entries) {
+    for (const entry of entries) {
+      const name=entry[2];
+      if (name!==currentName) {
+        currentName=name;
+        currentPositions=filePositions.get(name);
+        if (!currentPositions) filePositions.set(name,currentPositions=new Map());
+      }
+      currentPositions.set(entry[0],entry[1]);
+    }
   }
   filePositions=new Map();
   data.forEach((p,i)=>{
     const old=pages.children[i];
-    if (old && p.mapping && old.mapping===p.mapping && old.firstChild===images[i]) {
-      for (const [offset,g,name] of old.entries) register(offset,g,name);
+    const sameImage=old && p.mapping && old.firstChild===images[i];
+    if (sameImage && old.mapping===p.mapping) {
+      register(old.entries);
       return;
     }
     updated++;
-    const page=document.createElement('div');
-    page.entries=[];
+    const reuse=old && p.mapping && reusableHits(old.entries,p);
+    const page=reuse?old:document.createElement('div');
     page.mapping=p.mapping;
-    page.className='page';
-    images[i].draggable=false;
-    page.append(images[i]);
+    const fresh=document.createDocumentFragment();
+    if (reuse) {
+      if (!sameImage) {
+        images[i].draggable=false;
+        page.firstChild.replaceWith(images[i]);
+      }
+      const entries=page.entries, {start,tail}=reuse;
+      for (let j=start;j<entries.length-tail;j++) entries[j][3].remove();
+      // Slide the unchanged suffix to its new indices after insert/delete.
+      if (p.hits.length!==entries.length) {
+        const from=entries.length-tail, to=p.hits.length-tail;
+        if (to>from) entries.length=p.hits.length;
+        entries.copyWithin(to,from,from+tail);
+        entries.length=p.hits.length;
+      }
+      // Object targets have their own source ranges and command metadata.
+      page.querySelectorAll('[data-source]').forEach(el=>el.remove());
+    } else {
+      page.entries=[];
+      page.className='page';
+      images[i].draggable=false;
+      page.append(images[i]);
+    }
+    const objects=document.createDocumentFragment();
     for (const kind of ['equation','citation','caption','cell','figure','comment']) {
       for (const [offset,x,y,right,bottom,end,file,detail,row,column] of p[kind+'s']??[]) {
         const el=document.createElement('span');
@@ -275,37 +355,55 @@ function draw(data,images,placeDefaultCaret,revealCaret) {
             'Double-click to edit '+(detail?detail+' caption':kind);
         }
         place(el,p,x,y,right-x,bottom-y);
-        page.append(el);
+        objects.append(el);
       }
     }
-    for (const [offset,x,y,right,bottom,file,body,end=offset+1] of p.hits) {
+    page.firstChild.after(objects);
+    for (let j=0;j<p.hits.length;j++) {
+      const [offset,x,y,right,bottom,file,body,end=offset+1]=p.hits[j];
+      if (reuse && (j<reuse.start || j>=p.hits.length-reuse.tail)) {
+        const entry=page.entries[j], g=entry[1], el=entry[3];
+        if (g.offset!==offset) el.dataset.offset=offset;
+        if (end!==offset+1) el.dataset.end=end;
+        else if (g.end!==g.offset+1) delete el.dataset.end;
+        entry[0]=g.offset=offset;
+        entry[2]=file??doc.name;
+        g.end=end;
+        g.body=body;
+        g.p=p;
+        continue;
+      }
       const el=document.createElement('span');
       el.className='hit';
-      el.dataset.offset=offset;
-      if (end!==offset+1) el.dataset.end=end;
       place(el,p,x,y,right-x,bottom-y);
       if (file) el.dataset.file=file;
-      const name=file??doc.name;
-      const g={p,page,x,y,right,bottom,body,end};
-      register(offset,g,name);
-      page.entries.push([offset,g,name]);
-      page.append(el);
+      el.dataset.offset=offset;
+      if (end!==offset+1) el.dataset.end=end;
+      fresh.append(el);
+      const g={p,page,x,y,right,bottom,body,end,offset,mid:(y+bottom)/2};
+      page.entries[j]=[offset,g,file??doc.name,el];
     }
-    if (old) old.replaceWith(page); else pages.append(page);
+    if (fresh.firstChild)
+      page.insertBefore(fresh,reuse?.tail?page.entries[p.hits.length-reuse.tail][3]:null);
+    register(page.entries);
+    if (!old) pages.append(page);
+    else if (!reuse) old.replaceWith(page);
   });
   while (pages.children.length>data.length) pages.lastChild.remove();
   pages.dataset.updated=updated;
   linkTrailingTable(data);
   indexLines();
   if (doc.cursor) {
-    const {offset,paragraph}=doc.cursor;
+    const {offset,restore}=doc.cursor;
+    const paragraph=doc.cursor.paragraph??restore?.paragraph;
     doc.cursor=anchor(offset);
     // TeX emits no ink for an empty paragraph. Retain only the break we
     // inserted ourselves, provided its original body edge still verifies.
     if (!doc.cursor && paragraph!=null && byOffset.get(paragraph)?.g.body) {
-      const blank=doc.source.slice(paragraph,offset).match(/^(\r\n\r\n|\n\n|\r\r) *$/);
+      const blank=doc.source.slice(paragraph,offset).match(/^(\r\n\r\n|\n\n|\r\r|\\\\\{\}(?:\r\n?|\n)) *$/);
       if (blank) doc.cursor={offset,start:paragraph+blank[1].length,end:offset,paragraph};
     }
+    if (doc.cursor && restore) doc.cursor.restore=restore;
     if (!doc.cursor) notice('The new text has no direct glyph mapping. Continue in LaTeX source.');
   } else if (placeDefaultCaret && stops.length) {
     doc.cursor=anchor(stops[0].offset);
@@ -357,37 +455,61 @@ function indexLines() {
   positions=filePositions.get(doc.name)??new Map();
   ({ends,lines,stops,byOffset}=lineIndex(positions));
 }
+// Sorting and merging adjacent cursor edges depends only on glyph geometry
+// and relative source ranges within one file on one page. Glyph objects
+// survive a redraw only after reusableHits has verified their boxes.
+const rowCache=new WeakMap();
+function pageRows(glyphs) {
+  const first=glyphs[0], cached=rowCache.get(first);
+  if (cached && glyphs.length===cached.order.length) {
+    const delta=first.offset-cached.starts[0];
+    if (glyphs.every((g,i)=>g===cached.order[i] &&
+        g.offset===cached.starts[i]+delta && g.end===cached.ends[i]+delta))
+      return cached.rows;
+  }
+  const rows=[];
+  let row;
+  for (const g of glyphs.slice().sort((a,b)=>a.mid-b.mid)) {
+    if (!row || g.mid-row.mid > (g.bottom-g.y)*.35) {
+      row={mid:g.mid,glyphs:[],edges:[]};
+      rows.push(row);
+    }
+    row.glyphs.push(g);
+  }
+  for (const row of rows) {
+    const edges=new Map();
+    for (const g of row.glyphs.sort((a,b)=>a.x-b.x)) {
+      edges.set(g.offset,{g,x:g.x,right:false});
+      edges.set(g.end,{g,x:g.right,right:true});
+    }
+    row.edges=[...edges.values()].sort((a,b)=>a.x-b.x);
+    for (const edge of row.edges) edge.ratio=edge.x/edge.g.p.width;
+  }
+  rowCache.set(first,{rows,order:glyphs,starts:glyphs.map(g=>g.offset),ends:glyphs.map(g=>g.end)});
+  return rows;
+}
 // Bulk edits also validate ranges in other files without changing the
 // active chapter, selection, scroll position or saved project state.
 function lineIndex(positions) {
   const ends=new Map(), lines=[], stops=[], byOffset=new Map();
   const groups=new Map();
-  for (const [offset,g] of positions) {
-    ends.set(g.end,offset);
-    if (!groups.has(g.page)) groups.set(g.page,[]);
-    groups.get(g.page).push({...g,offset,mid:(g.y+g.bottom)/2});
+  for (const g of positions.values()) {
+    ends.set(g.end,g.offset);
+    let group=groups.get(g.page);
+    if (!group) groups.set(g.page,group=[]);
+    group.push(g);
   }
   for (const glyphs of groups.values()) {
-    let row;
-    for (const g of glyphs.sort((a,b)=>a.mid-b.mid)) {
-      if (!row || g.mid-row.mid > (g.bottom-g.y)*.35) {
-        row={mid:g.mid,glyphs:[],edges:[]};
-        lines.push(row);
+    for (const row of pageRows(glyphs)) {
+      const line=lines.length;
+      lines.push(row);
+      for (const stop of row.edges) {
+        stop.offset=stop.right?stop.g.end:stop.g.offset;
+        stop.line=line;
+        stop.index=stops.length;
+        stops.push(stop);
+        byOffset.set(stop.offset,stop);
       }
-      row.glyphs.push(g);
-    }
-  }
-  for (const [line,row] of lines.entries()) {
-    const edges=new Map();
-    for (const g of row.glyphs.sort((a,b)=>a.x-b.x)) {
-      edges.set(g.offset,{offset:g.offset,g,x:g.x});
-      edges.set(g.end,{offset:g.end,g,x:g.right});
-    }
-    for (const edge of [...edges.values()].sort((a,b)=>a.x-b.x)) {
-      const stop={...edge,line,index:stops.length,ratio:edge.x/edge.g.p.width};
-      row.edges.push(stop);
-      stops.push(stop);
-      byOffset.set(stop.offset,stop);
     }
   }
   return {ends,lines,stops,byOffset};
@@ -451,6 +573,10 @@ function paint(reveal=false) {
   el.className='caret';
   el.setAttribute('aria-hidden','true');
   el.dataset.offset=doc.cursor.offset;
+  // TeX collapses empty paragraphs. Mark the pending break even when
+  // the next row is occupied and the caret must stay at the old edge.
+  if (doc.cursor.paragraph!=null)
+    el.dataset.break=doc.source.startsWith('\\\\',doc.cursor.paragraph)?'↵':'¶';
   el.style.left=100*x/g.p.width+'%';
   el.style.top=100*g.y/g.p.height+'%';
   el.style.height=100*(g.bottom-g.y)/g.p.height+'%';
@@ -593,19 +719,19 @@ function pageClickPosition(e) {
     const h=left.bottom-left.y;
     if (x-left.right>3*h) continue;
     const source=doc.project?.files[name]??doc.source;
-    // The last period is often only three screen pixels wide. Give the
-    // final verified body glyph some room on its right, never a field,
-    // an interior gap, or a position across more LaTeX on this line.
-    if (left.body && y>=left.y && y<=left.bottom &&
-        /^[ \t]*(?:[\r\n]|$)/.test(source.slice(left.end))) {
-      if (tail) return;
-      tail={name,offset:left.end,g:left};
-    }
     // TeX collapses tabs, spaces and one physical line ending. Use only
     // the two verified edges, never an offset inside the whitespace.
     space.lastIndex=left.end;
     space.test(source);
     const at=space.lastIndex, right=filePositions.get(name).get(at);
+    // Allow a short click past the last glyph at either a physical
+    // newline or a soft wrap with a verified continuation on another row.
+    const wraps=right?.body && at>left.end && (right.page!==target || !near(right));
+    if (left.body && y>=left.y && y<=left.bottom &&
+        (wraps || /^[ \t]*(?:[\r\n]|$)/.test(source.slice(left.end)))) {
+      if (tail) return;
+      tail={name,offset:left.end,g:left};
+    }
     if (!right || right.page!==target || right.body!==left.body || !near(right)) continue;
     const height=Math.min(h,right.bottom-right.y);
     if (Math.abs((left.y+left.bottom-right.y-right.bottom)/2)>.35*height) continue;
@@ -920,7 +1046,10 @@ function replace(a,b,literal) {
   const left=selection ? anchor(a).start : c.start;
   const right=selection ? anchor(b).end : c.end;
   const pending=pendingSplice(a,b,next);
-  change(next,{start:left,end:right+text.length-(b-a),offset:a+text.length,paragraph:c.paragraph});
+  // If the new line is typed and erased, it still has a valid empty
+  // insertion point. Only carry this history for edits after the break.
+  const restore=!selection && c.restore && a>=c.restore.a+c.restore.text.length ? c.restore : undefined;
+  change(next,{start:left,end:right+text.length-(b-a),offset:a+text.length,paragraph:c.paragraph,restore});
   if (text!==literal) notice(literalNotice);
   if (pending) {
     feedback=pending;
@@ -928,16 +1057,39 @@ function replace(a,b,literal) {
   }
 }
 const arrows=new Set(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight']);
-function newParagraph() {
-  const edge=currentStop(), at=doc.cursor.offset;
-  if (selection || doc.cursor.paragraph!=null || !edge?.g.body || edge.offset!==at ||
-      !/^[ \t]*(?:[\r\n]|$)/.test(doc.source.slice(at)))
-    return notice('Place the cursor at the end of a body line, or add a paragraph in LaTeX source.');
-  const nl=doc.source.slice(at).match(/^[ \t]*(\r\n?|\n)/)?.[1]??doc.source.match(/\r\n?|\n/)?.[0]??'\n';
-  const br=nl+nl, offset=at+br.length;
-  change(doc.source.slice(0,at)+br+doc.source.slice(at),{start:offset,end:offset,offset,paragraph:at});
-  paint(true);
+const bodyBefore=at=>positions.get(ends.get(at))?.body;
+const bodyAfter=at=>positions.get(at)?.body;
+function changeBreak({source,offset,paragraph,restore}) {
+  // Neither deletion bounds nor subsequent keystrokes may use geometry
+  // from before the split. A new empty line can borrow the preceding edge.
+  change(source,{start:offset,end:offset,offset,paragraph,restore,awaitingLayout:true});
+  if (paragraph!=null) paint(true);
   revealSourceMatch();
+}
+function newParagraph(lineOnly) {
+  const c=doc.cursor;
+  const patch=!selection && c.paragraph==null &&
+    pageText.split(doc.source,c.offset,lineOnly,bodyBefore,bodyAfter);
+  if (!patch) return notice('Place the cursor after ordinary body text to insert a break.');
+  changeBreak(patch);
+}
+function backspace() {
+  const c=doc.cursor,o=c.offset;
+  if (!selection && rendered===revision) {
+    const patch=pageText.join(doc.source,o,bodyBefore,bodyAfter,c.restore);
+    if (patch) return changeBreak(patch);
+    if (c.paragraph!=null && o===c.start)
+      return changeBreak({source:doc.source.slice(0,c.paragraph)+doc.source.slice(o),offset:c.paragraph});
+  }
+  replace(pageText.before(doc.source,o,c.start),o,'');
+}
+function deleteForward() {
+  const c=doc.cursor,o=c.offset;
+  if (!selection && rendered===revision) {
+    const patch=pageText.joinForward(doc.source,o,bodyBefore,bodyAfter,c.paragraph);
+    if (patch) return changeBreak(patch);
+  }
+  replace(o,pageText.after(doc.source,o,c.end),'');
 }
 function applyKey(key,extend) {
   if (!doc.cursor || draft()) return;
@@ -954,20 +1106,25 @@ function applyKey(key,extend) {
     } else move(key);
     revealSourceMatch();
   }
-  else if (key==='Backspace' && doc.cursor.paragraph!=null && o===doc.cursor.start) {
-    const at=doc.cursor.paragraph;
-    change(doc.source.slice(0,at)+doc.source.slice(o),anchor(at));
-  }
-  else if (key==='Backspace') replace(pageText.before(doc.source,o,doc.cursor.start),o,'');
-  else if (key==='Delete') replace(o,pageText.after(doc.source,o,doc.cursor.end),'');
-  else if (key==='Enter') newParagraph();
+  else if (key==='Backspace') backspace();
+  else if (key==='Delete') deleteForward();
+  else if (key==='Enter') newParagraph(extend);
   else replace(o,o,typeof key==='string' ? key : key.text);
 }
-// Wait for fresh line geometry before navigating. Preserve the order of
-// keystrokes following an arrow, even when a render is still in flight.
+// Navigation and paragraph edits need verified edges in the current file.
+function needsLayout(key) {
+  if (revision===rendered) return false;
+  const c=doc.cursor;
+  return c?.awaitingLayout || arrows.has(key) || key==='Enter' ||
+    (key==='Backspace' && c && !doc.source.slice(c.start,c.offset).trimStart()) ||
+    (key==='Delete' && c && !doc.source.slice(c.offset,c.end).trimEnd());
+}
 function dispatchKey(key,extend=false) {
-  if (pendingKeys.length || ((arrows.has(key) || key==='Enter' || doc.cursor?.awaitingLayout) && revision!==rendered)) pendingKeys.push([key,extend]);
-  else applyKey(key,extend);
+  if (pendingKeys.length || needsLayout(key)) {
+    pendingKeys.push([key,extend]);
+    // An arrow or structural edit needs exact geometry now.
+    if (!inFlight && typingTimer) render();
+  } else applyKey(key,extend);
 }
 canvas.addEventListener('keydown',e=>{
   if (e.target!==canvas) return;

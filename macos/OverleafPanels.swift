@@ -1,16 +1,24 @@
 import AppKit
+import LocalAuthentication
 import Security
 
 // The service and account are fixed by native code. Forgetting a project
 // removes only this app's local entry, even if the same account-wide token
 // happens to have been used for another manuscript.
 private struct OverleafKeychain {
+    private enum Failure: Error { case unavailable }
     #if INSITUTEX_SMOKE
     private var memory: [String: String] = [:]
-    func read(_ url: String) throws -> String? { memory[url] }
+    var locked = false
+    func read(_ url: String, interactive: Bool = true) throws -> String? {
+        if locked {
+            precondition(!interactive, "Unexpected Keychain unlock prompt")
+            throw Failure.unavailable
+        }
+        return memory[url]
+    }
     mutating func write(_ value: String?, for url: String) throws { memory[url] = value }
     #else
-    private enum Failure: Error { case unavailable }
     #if INSITUTEX_OVERLEAF && !INSITUTEX_BUNDLED
     private let service = "local.pagetex.overleaf.git.overleaf.com"
     #elseif INSITUTEX_OVERLEAF_PILOT
@@ -24,12 +32,29 @@ private struct OverleafKeychain {
          kSecAttrAccount: url, kSecAttrSynchronizable: false]
     }
 
-    func read(_ url: String) throws -> String? {
+    func read(_ url: String, interactive: Bool = true) throws -> String? {
         var item = query(url)
         item[kSecReturnData] = true
         item[kSecMatchLimit] = kSecMatchLimitOne
         var result: CFTypeRef?
-        let status = SecItemCopyMatching(item as CFDictionary, &result)
+        let status: OSStatus
+        if interactive {
+            status = SecItemCopyMatching(item as CFDictionary, &result)
+        } else {
+            let context = LAContext()
+            context.interactionNotAllowed = true
+            item[kSecUseAuthenticationContext] = context
+            // LAContext covers the data protection keychain. Existing Mac
+            // login keychains also need the legacy UI switch. Keep its scope
+            // to a single synchronous lookup on the main actor.
+            var allowed: DarwinBoolean = false
+            guard SecKeychainGetUserInteractionAllowed(&allowed) == errSecSuccess,
+                  SecKeychainSetUserInteractionAllowed(false) == errSecSuccess else {
+                throw Failure.unavailable
+            }
+            defer { SecKeychainSetUserInteractionAllowed(allowed.boolValue) }
+            status = SecItemCopyMatching(item as CFDictionary, &result)
+        }
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess, let data = result as? Data,
               let token = String(data: data, encoding: .utf8) else { throw Failure.unavailable }
@@ -69,6 +94,10 @@ final class OverleafPanels {
     #if INSITUTEX_SMOKE
     var testResponse: ((NSAlert) -> NSApplication.ModalResponse)?
     var testExport: ((String) -> URL?)?
+    var testKeychainLocked: Bool {
+        get { keychain.locked }
+        set { keychain.locked = newValue }
+    }
     #endif
 
     init(simulated: Bool = false) { self.simulated = simulated }
@@ -95,7 +124,7 @@ final class OverleafPanels {
     }
 
     private static func valid(_ token: String) -> Bool {
-        (1...4096).contains(token.utf8.count) && !token.contains("://") &&
+        (1...4096).contains(token.utf8.count) && token != "offline-demo" && !token.contains("://") &&
             token.utf8.allSatisfy { (33...126).contains($0) }
     }
 
@@ -141,7 +170,7 @@ final class OverleafPanels {
         #if INSITUTEX_OVERLEAF
         field.placeholderString = "https://www.overleaf.com/project/…"
         field.setAccessibilityLabel("Overleaf project address")
-        let detail = "Experimental manual sync. Try a duplicate project first. Sending changes can affect Overleaf review comments and tracked changes.\n\nPaste the project address from your browser or Overleaf’s HTTPS Git address. Enter the token separately. Existing links open from this Mac."
+        let detail = "Sync is experimental and starts in manual mode. Try a duplicate project first. Sending changes can affect Overleaf review comments and tracked changes.\n\nPaste the project address from your browser or Overleaf’s HTTPS Git address. Enter the token separately. Existing links open from this Mac."
         #elseif INSITUTEX_OVERLEAF_PILOT
         let detail = "Use only the new private project created from the test ZIP. Paste its Git address here. Enter your token separately in the next window. This pilot syncs only on request."
         #else
@@ -174,6 +203,16 @@ final class OverleafPanels {
         let confirm = panel("Check the destination", address, [simulated ? "Open Sample" : "Download", "Cancel"])
         #endif
         return show(confirm, explicit: true) == .alertFirstButtonReturn ? url : nil
+    }
+
+    // Timers must never present a token dialog, unlock Keychain or try
+    // an unverified replacement. Only a foreground exchange can do that.
+    func backgroundCredential(for url: String) -> String? {
+        guard !simulated, Self.normalize(url) == url, pending[url] == nil else { return nil }
+        if let value = session[url] { return value }
+        guard !refused.contains(url), let value = try? keychain.read(url, interactive: false),
+              Self.valid(value) else { return nil }
+        return value
     }
 
     func credential(for url: String, replace: Bool = false) -> String? {
@@ -331,7 +370,7 @@ final class OverleafPanels {
         }
         popup.selectItem(at: ids.firstIndex(where: { $0 != current }) ?? 0)
         let alert = panel("Saved Overleaf Projects",
-                          "Open a local copy without contacting Overleaf. Linked projects exchange changes only when you request a sync." + warning,
+                          "Open a local copy. If you enabled automatic sync for that project, checks resume while you work." + warning,
                           ["Open", "Cancel"])
         guard show(alert, views: [popup], width: 530, focus: popup) == .alertFirstButtonReturn,
               ids.indices.contains(popup.indexOfSelectedItem) else { return nil }
@@ -393,14 +432,35 @@ final class OverleafPanels {
         }
     }
 
-    func enableAutomatic(minutes: Int, firstSend: Bool) -> Bool {
-        let scope = "While you’re working, In Situ TeX will check this project about every \(minutes) minutes " +
-            "and send saved edits, including comments and spacing. Incoming changes wait for your review. " +
+    #if INSITUTEX_OVERLEAF
+    private final class AutomaticConsent: NSButton {
+        weak var enableButton: NSButton?
+        @objc func changed() { enableButton?.isEnabled = state == .on }
+    }
+    #endif
+
+    func enableAutomatic(minutes: Int, firstSend: Bool, project: String = "") -> Bool {
+        let scope = (project.isEmpty ? "" : project + "\n\n") +
+            "While you’re working, In Situ TeX will check this project about every \(minutes) minutes " +
+            "and automatically send saved edits, including comments and spacing. " +
+            "Incoming changes wait for your review before they are applied on this Mac. " +
             "You can pause sync or turn it off in the Overleaf menu."
         let warning = "\n\nSending edits through Git can move or delete Overleaf comments and tracked changes. " +
             "If you need to keep that review history, use a copy or keep syncing off."
-        return show(panel("Enable automatic sync for this project?", scope + (firstSend ? warning : ""),
-                          ["Enable Automatic Sync", "Cancel"]), explicit: true) == .alertFirstButtonReturn
+        let alert = panel("Enable automatic sync for this project?", scope + (firstSend || !simulated ? warning : ""),
+                          ["Enable Automatic Sync", "Cancel"])
+        #if INSITUTEX_OVERLEAF
+        if !simulated {
+            guard let url = project.components(separatedBy: "\n").last, Self.normalize(url) == url else { return false }
+            let consent = AutomaticConsent(checkboxWithTitle: "My Overleaf agreement permits background Git sync.",
+                                           target: nil, action: #selector(AutomaticConsent.changed))
+            consent.target = consent
+            consent.enableButton = alert.buttons[0]
+            consent.changed()
+            return show(alert, views: [consent], explicit: true) == .alertFirstButtonReturn && consent.state == .on
+        }
+        #endif
+        return show(alert, explicit: true) == .alertFirstButtonReturn
     }
 
     func close(project: String = "") -> Choice {

@@ -23,6 +23,7 @@ import time
 from checkpoint import Session
 from equations import regions
 from project import archive, unpack, render_project, search_line
+from prose import literal_ranges, style_environments
 from bridge import (BUILD, CACHE, Engine, MAIN, ROOT, RUNTIME, check_page_count,
                     format_cache, resolve_page, source_lookup)
 
@@ -75,14 +76,27 @@ def pages_for(raw, frames, files, directory):
     lookup = source_lookup({MAIN: raw})
     candidates = [resolve_page(frame.get('pagetex', []), files, lookup) for frame in frames]
     occurrences = Counter(g.byte for page in candidates for g in page)
-    # Convert source byte positions to UTF-16 for the browser once per revision.
+    # Intersect the native tags with the same body classification used by
+    # projects. Editable title and author glyphs cannot take paragraph breaks.
+    source = raw.decode()
+    ranges = literal_ranges(source, main=True, include_citations=True,
+                            styles=style_environments(raw), visual=True, author=True)
+    spans = ((a,b) for a,b,scope in ranges if scope=='body')
+    span = next(spans,None)
+    body = bytearray(len(raw))
+    # The parser counts Python characters, the engine tags UTF-8 bytes
+    # and browser carets use UTF-16. Convert all three in one forward pass.
     units = {}
     pos = offset = 0
-    for char in raw.decode():
+    for i,char in enumerate(source):
+        if span and i==span[1]:
+            span = next(spans,None)
+        if span and i>=span[0]:
+            body[pos] = 1
         units[pos] = offset
         pos += len(char.encode())
         offset += 1 + (ord(char) > 0xffff)
-    formulas = regions(frames, files, raw.decode())
+    formulas = regions(frames, files, source)
     pages = []
     for i, (frame, glyphs) in enumerate(zip(frames, candidates)):
         width, height = frame['size']
@@ -100,7 +114,10 @@ def pages_for(raw, frames, files, directory):
             top,bottom = matches[0]
             if top >= bottom:
                 continue
-            hits.append([units[g.byte],round(g.x,3),top,round(g.right,3),bottom])
+            hit = [units[g.byte],round(g.x,3),top,round(g.right,3),bottom]
+            if body[g.byte]:
+                hit.extend((None,1))  # Standalone hits have no project filename.
+            hits.append(hit)
         png = (directory/f'page-{i}.png').read_bytes()
         pages.append(dict(width=width/2,height=height/2,hits=hits,equations=formulas[i],
                           image='data:image/png;base64,'+base64.b64encode(png).decode()))
@@ -226,7 +243,7 @@ lock = threading.Lock()
 
 
 class LocalServer(ThreadingHTTPServer):
-    # Permit at most one resident project and release its processes on idle.
+    # Release the resident project's compiler processes and page cache on idle.
     last_project = 0
 
     def service_actions(self):
@@ -303,7 +320,9 @@ class Handler(BaseHTTPRequestHandler):
                     self.server.last_project = time.monotonic()
                 if self.path=='/pdf':
                     return self.reply(result,'application/pdf')
-                return self.reply(json.dumps(dict(result,revision=body['revision']),separators=(',',':')).encode())
+                # Send the same compact UTF-8 maps as the managed preview worker.
+                return self.reply(json.dumps(dict(result,revision=body['revision']),
+                                             ensure_ascii=False,separators=(',',':')).encode())
             if self.path=='/archive' or n>=500000:
                 raise ValueError('Expected a project or a single file smaller than 500 KB.')
             if self.path=='/pdf':

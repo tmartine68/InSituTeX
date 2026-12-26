@@ -1,4 +1,4 @@
-"""Private manual worker. All exchanges here are in memory, never on the network."""
+"""Private Overleaf worker. All exchanges here are in memory, never on the network."""
 import json
 from pathlib import Path
 import shutil
@@ -52,7 +52,7 @@ class Remote:
         self.history.append(snapshot)
 
 
-class ManualProjects(unittest.TestCase):
+class LinkedProjects(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -175,16 +175,186 @@ class ManualProjects(unittest.TestCase):
             probe.assert_called_once_with()
         self.transport.assert_not_called()
 
-    def test_manual_only_and_destination_validation_before_network(self):
+    def test_manual_by_default_and_destination_validation_before_network(self):
+        pid = self.open(FIRST)["id"]
+        self.transport.reset_mock()
         for op in ("sampleChange", "sampleChapter", "bindPilot"):
             self.assertEqual(self.call(op), {"error": "disabled"})
-        for option in (dict(automatic=True), dict(automatic=False), dict(intervalMinutes=10)):
-            self.assertEqual(self.call("configure", **option), {"error": "disabled"})
-        for op in ("sync", "apply", "inspect"):
-            self.assertEqual(self.call(op, background=True), {"error": "disabled"})
+        for op in ("sync", "apply", "inspect", "configure", "connect", "resolve", "review"):
+            self.assertEqual(self.call(op, id=pid, background=True), {"error": "disabled"})
+        self.assertEqual(self.call("sync", FIRST, id=pid, automatic=True), {"error": "disabled"})
         self.assertEqual(self.call("lookup", "https://git.overleaf.com.example.com/" + "a" * 24),
                          {"error": "invalidHost"})
         self.transport.assert_not_called()
+
+    @patch("overleaf_exchange.time", return_value=1000)
+    def test_automatic_opt_in_is_atomic_per_link_and_persistent(self, clock):
+        first = self.open(FIRST)
+        second = self.open(SECOND)
+        pid = first["id"]
+        self.transport.reset_mock()
+        self.assertEqual(self.call("configure", id=pid, automatic=True), {"error": "warning"})
+        for invalid in (dict(automatic=True, allowPush=True), dict(automatic=False, allowPush=True),
+                        dict(automatic=True, allowPush=True, intervalMinutes=1),
+                        dict(automatic=True, allowPush=True, intervalMinutes=True),
+                        dict(automatic=True, allowPush=False, intervalMinutes=10),
+                        dict(automatic=False, allowPush=True, intervalMinutes=10),
+                        dict(automatic=True, allowPush=True, intervalMinutes=10, disconnect=True)):
+            self.assertEqual(self.call("configure", id=pid, **invalid), {"error": "invalid"})
+        status = self.call("status", id=pid)
+        self.assertFalse(status["allowPush"] or status["automatic"])
+        self.call("configure", id=pid, automatic=True, intervalMinutes=15, allowPush=True)
+        self.store = Store(self.store.directory)
+        self.assertTrue(self.call("lookup", FIRST)["automatic"])
+        self.assertEqual(self.call("lookup", FIRST)["nextAutomatic"], 1900)
+        self.assertEqual(self.call("sync", SECOND, id=second["id"], background=True,
+                                   version=second["version"]), {"error": "disabled"})
+        for minutes in (15, 30, 60, 10):
+            state = self.call("configure", id=pid, automatic=True, intervalMinutes=minutes)
+            self.assertEqual(state["nextAutomatic"], 1000 + minutes * 60)
+        clock.return_value = 1600
+        args = dict(id=pid, background=True)
+        self.assertEqual(self.call("sync", SECOND, **args), {"error": "invalidHost"})
+        self.assertEqual(self.call("sync", FIRST, **args), {"error": "stale"})
+        self.call("configure", id=pid, paused=True)
+        self.assertEqual(self.call("sync", FIRST, **args), {"error": "paused"})
+        self.call("configure", id=pid, paused=False)
+        draft = self.store.save(pid, first["version"], {}, active=CHAPTER, draft="Not ready")
+        self.assertEqual(self.call("sync", FIRST, version=draft.version, **args), {"error": "draft"})
+        saved = self.store.save(pid, draft.version, {CHAPTER: b"Changed"}, active=CHAPTER, draft=None)
+        self.assertEqual(self.call("sync", FIRST, version=draft.version, **args), {"error": "stale"})
+        self.transport.assert_not_called()
+        stage = self.call("sync", FIRST, version=saved.version, **args)
+        self.assertEqual(stage["changes"], [])
+        self.assertEqual(self.remotes[FIRST].fetch().files[CHAPTER], b"Changed")
+        receipt = dict(version=saved.version, ticket=stage["ticket"], **args)
+        self.call("configure", id=pid, automatic=False)
+        self.assertEqual(self.call("apply", **receipt), {"error": "disabled"})
+        self.call("configure", id=pid, automatic=True)
+        self.assertFalse(self.call("apply", **receipt)["pending"])
+        self.assertFalse(self.call("configure", id=pid, allowPush=False)["automatic"])
+        self.assertEqual(self.call("sync", FIRST, **args), {"error": "disabled"})
+        self.call("configure", id=pid, automatic=True, allowPush=True, intervalMinutes=30)
+        self.assertFalse(self.call("configure", id=pid, disconnect=True)["automatic"])
+        self.assertEqual(self.call("sync", FIRST, **args), {"error": "disconnected"})
+        self.transport.assert_called_once()
+
+    @patch("overleaf_exchange.time", return_value=1000)
+    def test_local_interval_across_launches_is_separate_from_server_cooldown(self, clock):
+        linked = self.open(FIRST)
+        args = dict(id=linked["id"], version=linked["version"])
+        self.call("configure", id=linked["id"], automatic=True, allowPush=True, intervalMinutes=10)
+        self.transport.reset_mock()
+        clock.return_value = 1599
+        self.assertTrue(self.call("sync", FIRST, background=True, **args)["deferred"])
+        self.transport.assert_not_called()
+        clock.return_value = 1600
+        with patch.object(self.remotes[FIRST], "fetch", side_effect=TransportFailure("offline")):
+            self.assertEqual(self.call("sync", FIRST, background=True, **args), {"error": "offline"})
+        clock.return_value = 1601
+        self.store = Store(self.store.directory)
+        state = self.call("sync", FIRST, background=True, **args)
+        self.assertTrue(state["deferred"])
+        self.assertEqual((state["retryUntil"], state["nextAutomatic"], state["lastSuccess"]), (0, 2200, 1000))
+        self.transport.assert_called_once()
+        self.assertEqual(self.call("sync", FIRST, **args)["nextAutomatic"], 2201)
+        clock.return_value = 2201
+        throttled = TransportFailure("rateLimited", retry_after=1234)
+        with patch.object(self.remotes[FIRST], "fetch", side_effect=throttled):
+            self.assertEqual(self.call("sync", FIRST, background=True, **args),
+                             {"error": "rateLimited", "retryAfter": 1234})
+        self.transport.reset_mock()
+        self.store = Store(self.store.directory)
+        clock.return_value += 1
+        for background in (False, True):
+            self.assertEqual(self.call("sync", FIRST, background=background, **args),
+                             {"error": "rateLimited", "retryAfter": 1233})
+        self.transport.assert_not_called()
+        clock.return_value += 1233
+        self.assertEqual(self.call("sync", FIRST, background=True, **args)["lastSuccess"], 3435)
+        self.transport.assert_called_once()
+
+    @patch("overleaf_exchange.time", return_value=1000)
+    def test_typing_during_scheduled_fetch_and_push_never_sends_a_newer_capture(self, clock):
+        linked = self.open(FIRST)
+        pid = linked["id"]
+        self.call("configure", id=pid, automatic=True, intervalMinutes=10, allowPush=True)
+        remote = self.remotes[FIRST]
+        fetch, push = remote.fetch, remote.push
+
+        def edit(text):
+            return self.store.save(pid, self.store.read(pid).version, {CHAPTER: text}, active=CHAPTER, draft=None)
+
+        def scheduled():
+            state = self.call("status", id=pid)
+            clock.return_value = state["nextAutomatic"]
+            return self.call("sync", FIRST, id=pid, version=state["version"], background=True)
+
+        def typing_during_fetch(branch):
+            tip = fetch(branch)
+            edit(b"Second version")
+            return tip
+
+        def typing_during_push(snapshot):
+            edit(b"Third version")
+            push(snapshot)
+
+        edit(b"First version")
+        with patch.object(remote, "fetch", side_effect=typing_during_fetch) as fetched:
+            deferred = scheduled()
+            self.assertTrue(deferred["deferred"] and deferred["pending"])
+            self.assertEqual(deferred["lastSuccess"], 1000)
+            fetched.assert_called_once()
+        self.assertEqual(len(remote.history), 1)
+        with patch.object(remote, "push", side_effect=typing_during_push):
+            staged = scheduled()
+        self.assertEqual(remote.fetch().files[CHAPTER], b"Second version")
+        self.store = Store(self.store.directory)
+        receipt = self.call("apply", id=pid, version=staged["version"], ticket=staged["ticket"], background=True)
+        self.assertTrue(receipt["pending"])
+        self.assertEqual(self.store.read(pid).files[CHAPTER], b"Third version")
+        latest = scheduled()
+        accepted = self.call("apply", id=pid, version=latest["version"], ticket=latest["ticket"], background=True)
+        self.assertFalse(accepted["pending"])
+        self.assertFalse(scheduled()["pending"])
+        self.assertEqual(remote.fetch().files[CHAPTER], b"Third version")
+        self.assertEqual(len(remote.history), 3)
+
+    @patch("overleaf_exchange.time", return_value=1000)
+    def test_automatic_incoming_changes_and_conflicts_require_manual_review(self, clock):
+        linked = self.open(FIRST)
+        pid = linked["id"]
+        self.call("configure", id=pid, automatic=True, intervalMinutes=10, allowPush=True)
+        remote = self.remotes[FIRST]
+        incoming = {**FILES, CHAPTER: FILES[CHAPTER].replace(b"blue", b"red"), "style.sty": b"% New"}
+        remote.push(remote.prepare(remote.fetch(), incoming))
+        clock.return_value = 1600
+        tick = dict(id=pid, background=True, version=linked["version"])
+        staged = self.call("sync", FIRST, **tick)
+        self.assertEqual(staged["changes"], [CHAPTER, "style.sty"])
+        self.store = Store(self.store.directory)
+        self.transport.reset_mock()
+        clock.return_value += 600
+        self.assertEqual(self.call("apply", trusted=True, ticket=staged["ticket"], **tick), {"error": "review"})
+        self.assertEqual(self.call("sync", FIRST, **tick), {"error": "review"})
+        self.transport.assert_not_called()
+        self.assertEqual(self.store.read(pid).files, FILES)
+        manual = self.call("sync", FIRST, id=pid)
+        accepted = self.call("apply", id=pid, ticket=manual["ticket"], version=manual["version"], trusted=True)
+        self.assertEqual(self.store.read(pid).files, incoming)
+        local = incoming[CHAPTER].replace(b"red", b"yellow")
+        saved = self.store.save(pid, accepted["version"], {CHAPTER: local}, active=CHAPTER, draft=None)
+        remote.push(remote.prepare(remote.fetch(), {**incoming, CHAPTER: incoming[CHAPTER].replace(b"red", b"green")}))
+        clock.return_value += 600
+        tick["version"] = saved.version
+        review = self.call("sync", FIRST, **tick)
+        self.assertTrue(review["reviewID"])
+        self.transport.reset_mock()
+        clock.return_value += 600
+        self.assertEqual(self.call("sync", FIRST, **tick), {"error": "review"})
+        self.transport.assert_not_called()
+        self.assertEqual(self.store.read(pid).files[CHAPTER], local)
+        self.assertEqual(len(remote.history), 3)
 
     def test_picker_reads_each_manifest_once_and_keeps_healthy_projects_accessible(self):
         first = self.open(FIRST)

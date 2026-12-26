@@ -1,4 +1,7 @@
 import AppKit
+#if INSITUTEX_OVERLEAF && !INSITUTEX_SMOKE
+import Network
+#endif
 
 // Mac event source for the shared policy. One wakeup for the next due
 // check, none for idle, paused, offline, hidden or closed documents.
@@ -13,6 +16,11 @@ final class OverleafTimer: NSObject {
     private var alarmID = UUID()
     private var events: Any?
     private var attached = false
+    private(set) var networkAvailable = true
+    var pathChanged: (() -> Void)?
+    #if INSITUTEX_OVERLEAF && !INSITUTEX_SMOKE
+    private var pathMonitor: NWPathMonitor?
+    #endif
     #if INSITUTEX_SMOKE
     var useTestClock = false
     var testVisible: Bool?
@@ -69,7 +77,39 @@ final class OverleafTimer: NSObject {
         NotificationCenter.default.removeObserver(self)
         schedule.close(window: id)
         attached = false
+        #if INSITUTEX_OVERLEAF && !INSITUTEX_SMOKE
+        monitorNetwork(false)
+        #endif
     }
+
+    #if INSITUTEX_OVERLEAF && !INSITUTEX_SMOKE
+    // Listen to the Mac's path notifications without probing any host.
+    // An unavailable or undetermined path suppresses scheduled checks only.
+    // Do not change the shared manual gate or the demo's simulated network.
+    private func monitorNetwork(_ enabled: Bool) {
+        guard enabled else {
+            pathMonitor?.cancel()
+            pathMonitor = nil
+            networkAvailable = true
+            return
+        }
+        guard pathMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        pathMonitor = monitor
+        networkAvailable = false
+        monitor.pathUpdateHandler = { [weak self, weak monitor] path in
+            MainActor.assumeIsolated {
+                guard let self, let monitor, self.pathMonitor === monitor else { return }
+                let available = path.status == .satisfied
+                guard self.networkAvailable != available else { return }
+                self.networkAvailable = available
+                self.arm()
+                self.pathChanged?()
+            }
+        }
+        monitor.start(queue: .main)
+    }
+    #endif
 
     func activity() {
         schedule.activity(window: id)
@@ -96,7 +136,10 @@ final class OverleafTimer: NSObject {
         #if INSITUTEX_SMOKE
         guard !useTestClock else { return }
         #endif
-        guard attached, visible, let due = schedule.nextCheck(window: id) else { return }
+        #if INSITUTEX_OVERLEAF && !INSITUTEX_SMOKE
+        monitorNetwork(attached && schedule.automaticEnabled(window: id))
+        #endif
+        guard attached, visible, networkAvailable, let due = schedule.nextCheck(window: id) else { return }
         // A due check can encounter an open dialog or a busy editor. Give
         // it space to finish instead of spinning a run loop at the deadline.
         let delay = due > schedule.time ? max(0.1, due - schedule.time) : 5

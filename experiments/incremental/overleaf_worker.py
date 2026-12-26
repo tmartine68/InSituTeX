@@ -1,8 +1,8 @@
 """One private, native request. No HTTP endpoint and no WebKit dispatch.
 
-The native executable selects the adapter and private store. The manual
-profile keeps independent links and credentials for each project. Requests
-never select an adapter.
+The native executable selects the adapter and private store. Each project
+has its own link, credentials and scheduling settings. Requests never
+select an adapter.
 """
 import argparse
 import fcntl
@@ -47,6 +47,8 @@ def _check_store(store, factory):
             raise Problem("disabled")
         if factory is overleaf:
             if not names:
+                # Retain the original store marker for existing links.
+                # Automatic sync requires opt-in on each individual link.
                 _write(folder, "OVERLEAF", b"manual-v1")
             elif ("OVERLEAF" not in names or "DEMO" in names
                   or _read(folder, "OVERLEAF") != b"manual-v1"):
@@ -135,7 +137,7 @@ def _open(store, message, factory):
     with channel(store, url) as directory:
         existing = find(store, url)
         if existing:
-            return Exchange(store, existing).status()
+            return Exchange(store, existing, live_schedule=factory is overleaf).status()
         if message["op"] == "lookup":
             # A new link will need Git. Let the Mac explain a missing
             # installation before asking for a token. Reopening stays local.
@@ -175,7 +177,7 @@ def _open(store, message, factory):
             if name.endswith(TEXT_SUFFIXES):
                 data.decode("utf-8")
         pid = link(store, snapshot, url, root, trusted=True)
-        return Exchange(store, pid).status()
+        return Exchange(store, pid, live_schedule=factory is overleaf).status()
 
 
 def _projects(store):
@@ -215,11 +217,12 @@ def dispatch(store, message, factory):
     background = message.get("background", False)
     if type(background) is not bool:
         raise Problem("invalid")
-    if background and (factory is not simulation or op not in ("sync", "apply")):
+    if background and (factory not in (simulation, overleaf) or op not in ("sync", "apply")):
         raise Problem("disabled")
     if factory is pilot or factory is overleaf:
-        if (op in ("sampleChapter", "sampleChange") or "automatic" in message
-                or "intervalMinutes" in message):
+        if op in ("sampleChapter", "sampleChange"):
+            raise Problem("disabled")
+        if (factory is pilot or op != "configure") and ("automatic" in message or "intervalMinutes" in message):
             raise Problem("disabled")
     if factory is pilot:
         destination = _pilot_destination(store, message)
@@ -235,10 +238,10 @@ def dispatch(store, message, factory):
         return _projects(store)
     if op in ("inspect", "connect", "lookup"):
         return _open(store, message, factory)
-    pid = message["id"]
+    pid = message.get("id")
     if not isinstance(pid, str) or not re.fullmatch("[0-9a-f]{32}", pid):
         raise Problem("unlinked")
-    exchange = Exchange(store, pid)
+    exchange = Exchange(store, pid, live_schedule=factory is overleaf)
     if factory is pilot and exchange.status()["destination"] != destination:
         raise Problem("pilotProject")
     if op == "status":
@@ -246,7 +249,11 @@ def dispatch(store, message, factory):
     if op == "configure":
         options = {k: message[k] for k in ("paused", "allowPush", "disconnect",
                                           "automatic", "intervalMinutes") if k in message}
-        if not options or (len(options) != 1 and options.keys() != {"automatic", "intervalMinutes"}):
+        # The first automatic send prompt can grant both approvals in one
+        # transaction. Invalid settings must never leave send access enabled.
+        first_send = (options.keys() == {"automatic", "intervalMinutes", "allowPush"}
+                      and options["automatic"] is True and options["allowPush"] is True)
+        if len(options) != 1 and options.keys() != {"automatic", "intervalMinutes"} and not first_send:
             raise Problem("invalid")
         if any(type(v) is not (int if k == "intervalMinutes" else bool) for k, v in options.items()):
             raise Problem("invalid")
@@ -275,7 +282,7 @@ def dispatch(store, message, factory):
     if op == "apply":
         from project_worker import request
         before = store.read(pid)
-        result = exchange.apply(message["version"], message["ticket"],
+        result = exchange.apply(message.get("version"), message.get("ticket"),
                                 trusted=not background and message.get("trusted") is True,
                                 background=background)
         if result["generation"] != before.generation:
@@ -287,11 +294,13 @@ def dispatch(store, message, factory):
         status = exchange.status()
         if not status["connected"] or status["paused"]:
             raise Problem("paused" if status["connected"] else "disconnected")
-        url = normalize_url(message["url"])
+        if background and not status["automatic"]:
+            raise Problem("disabled")
+        url = normalize_url(message.get("url"))
         if url != status["destination"]:
             raise Problem("invalidHost")
         with channel(store, url) as directory:
-            return exchange.stage_with(lambda: factory(directory, url, message["token"]),
+            return exchange.stage_with(lambda: factory(directory, url, message.get("token")),
                                        background=background, version=message.get("version"))
     raise Problem("invalid")
 

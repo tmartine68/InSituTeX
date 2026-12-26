@@ -38,8 +38,8 @@ def check_find(page, word):
 
 
 def test_workers(python, editor, work, env, check_pdf):
-    # Use the installed interpreter and new processes for every request,
-    # as the native bridge does. No project IDs or credentials from the host.
+    # Exercise the installed interpreter and both native worker protocols.
+    # No project IDs or credentials from the host.
     store = work/'Offline projects'
     worker = [*python, editor/'overleaf_worker.py', '--store', store]
 
@@ -48,8 +48,8 @@ def test_workers(python, editor, work, env, check_pdf):
                                 stdout=subprocess.PIPE, check=True, timeout=75)
         return json.loads(result.stdout)
 
-    manual = [*worker, '--overleaf']
-    check(call(manual, op='projects') == {'projects': []}, 'Manual worker startup failed')
+    client = [*worker, '--overleaf']
+    check(call(client, op='projects') == {'projects': []}, 'Overleaf worker startup failed')
     for mode in ('--pilot', '--simulate'):
         result = subprocess.run([*worker, mode], cwd=work, env=env, input=b'{}',
                                 capture_output=True, timeout=20)
@@ -86,27 +86,80 @@ print(json.dumps(dict(error=error, id=pid)))
                    url='https://git.overleaf.com/' + 'a'*24, files=files)
     check(fixture['error'] == {'error': 'missingGit'}, 'Missing Git did not fail safely')
     pid = fixture['id']
-    project = [*python, editor/'project_worker.py', '--store', store, 'request', pid]
+    helper = [*python, editor/'project_worker.py', '--store', store]
+    project = [*helper, 'request', pid]
     opened = call(project, op='open')
     check(opened.get('files') == files, 'Failed to open a local copy offline')
-    files[chapter] = 'Green letters.\r\n'
+    files[chapter] = 'Green letters.\r\n\\newpage\r\nGreen office at 15\\%.\r\n'
     saved = call(project, op='save', version=opened['version'], active=chapter, draft=None,
                  changes={chapter:files[chapter]}, additions=[])
     reopened = call(project, op='open')
     check(saved.get('pending') and reopened['version'] == saved['version']
           and reopened['active'] == chapter and reopened['files'] == files,
           'Saved changes missing on offline reopen')
-    status = call(manual, op='status', id=pid)
+    status = call(client, op='status', id=pid)
     check(status.get('pending') and not status['automatic'] and not status['allowPush'],
           'Local editing must keep manual send approval pending')
-    check(call(manual, op='sync', id=pid, background=True) == {'error': 'disabled'},
-          'Background exchange was enabled')
+    check(call(client, op='sync', id=pid, background=True) == {'error': 'disabled'},
+          'Background exchange was enabled by default')
+    check(call(client, op='configure', id=pid, automatic=True, intervalMinutes=10) == {'error': 'warning'},
+          'Scheduling bypassed first send approval')
+    call(client, op='configure', id=pid, automatic=True, intervalMinutes=10, allowPush=True)
+    status = call(client, op='status', id=pid)
+    check(status['automatic'] and status['allowPush'] and status['nextAutomatic'] == status['lastSuccess'] + 600,
+          'Project schedule did not survive worker restart')
+    call(client, op='configure', id=pid, automatic=False)
+    check(call(client, op='sync', id=pid, background=True) == {'error': 'disabled'},
+          'Disabling automatic sync did not stop background exchange')
     payload = dict(active=chapter, version=saved['version'], revision=1, visible=list(files), changes={})
-    page = call(project, op='render', **payload)['pages'][0]
+    before = call(project, op='render', **payload)['pages']
+    check(len(before) == 2, 'Expected a two-page project')
+    page = before[0]
     check_find(page, 'Green')
     check(any(hit[0] == 0 and hit[5] == chapter for hit in page['hits']), 'Missing saved chapter mapping')
     check_pdf(b64decode(call(project, op='pdf', **payload)['bytes'], validate=True), 'Green')
-    print('Passed packaged manual workers, missing Git, offline save, reopen, render and PDF export.')
+    print('Passed packaged scheduling controls, missing Git, offline save, reopen, render and PDF export.')
+
+    def channel(mode, *messages):
+        # The Mac sends newline-delimited JSON and reads byte-counted replies.
+        data = b''.join(json.dumps(m).encode() + b'\n' for m in messages)
+        output = subprocess.run([*helper, mode, pid], cwd=work, env=env, input=data,
+                                stdout=subprocess.PIPE, timeout=90, check=True)
+        stream = BytesIO(output.stdout)
+        replies = []
+        for _ in messages:
+            n = int(stream.readline())
+            body = stream.read(n)
+            check(n > 0 and len(body) == n, 'Truncated worker reply')
+            replies.append(json.loads(body))
+        check(not stream.read(), 'Unexpected worker output')
+        return replies
+
+    # A second space changes source offsets but leaves the printed pages
+    # unchanged. Let the preview finish first, then verify the save receipt.
+    initial = dict(payload, op='render', shiftMaps=True)
+    previous = [dict(mapping=p['mapping'], pixels=p['pixels']) for p in before]
+    edit = files[chapter].replace('Green letters', 'Green  letters')
+    changes = {chapter: edit}
+    update = dict(initial, revision=2, pairedSave=True, previous=previous, changes=changes)
+    first, preview = channel('serve', initial, update)
+    check(first['pages'][1]['mapping'] == previous[1]['mapping'] and preview.get('checkpoint'),
+          'Packaged preview worker did not resume the saved project')
+    shifted = preview['pages'][1]
+    check(shifted.get('shift') == dict(base=previous[1]['mapping'], file=chapter, delta=1)
+          and 'hits' not in shifted, 'Missing compact shift for the second page')
+    write = dict(op='save', version=saved['version'], active=chapter, draft=None,
+                 changes=changes, additions=[])
+    receipt, stale = channel('serve-saves', write, write)
+    check(receipt['version'] == saved['version'] + 1 and stale.get('error')
+          and preview['pairedSave'] == dict(version=receipt['version'], manifest=receipt['manifest'])
+          and call(project, op='open')['files'][chapter] == edit, 'Save and preview diverged')
+    reference = call(project, **dict(initial, revision=2, version=receipt['version']))
+    check(preview['hash'] == reference['hash'] == sha256(edit.encode()).hexdigest()
+          and [(p['pixels'], p['mapping']) for p in preview['pages']]
+              == [(p['pixels'], p['mapping']) for p in reference['pages']],
+          'Packaged checkpoint differs from an independent render')
+    print('Passed persistent preview, compact source maps, paired save and stale-write rejection.')
 
 
 def test(runtime, work):

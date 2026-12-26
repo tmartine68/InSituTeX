@@ -90,7 +90,7 @@ extension Editor: NSMenuItemValidation {
         #endif
         command(sync, "Sync Now", "overleaf.sync", "s", [.command, .option])
         command(sync, "Review Changes…", "overleaf.review")
-        #if !INSITUTEX_OVERLEAF_PILOT && !INSITUTEX_OVERLEAF
+        #if !INSITUTEX_OVERLEAF_PILOT
         let automatic = NSMenu(title: "Automatic Sync")
         sync.addItem(withTitle: automatic.title, action: nil, keyEquivalent: "").submenu = automatic
         command(automatic, "Off", "overleaf.interval.0")
