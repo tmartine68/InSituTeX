@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager, suppress
 import ctypes
+import errno
 from functools import lru_cache
 from hashlib import sha256
 import os
@@ -28,6 +29,10 @@ class WorkingError(UnsafeProject):
 
 class WorkingExists(WorkingError):
     """The requested folder already exists. Nothing has been moved into it."""
+
+
+class UnsupportedVolume(WorkingError):
+    """The destination cannot safely replace files during a save."""
 
 
 class WorkingChanged(WorkingError):
@@ -294,6 +299,22 @@ def _publish_folder(parent, name, dest, target, token):
         os.fsync(parent)
 
 
+def _check_replacement(folder):
+    # A volume can support creating the folder yet reject the exchange used
+    # on every subsequent edit. Probe inside our unpublished staging folder.
+    first, second = _temporary(), _temporary()
+    _write(folder, first, b"a")
+    _write(folder, second, b"b")
+    try:
+        _rename(folder, first, folder, second, exchange=True)
+    except OSError as error:
+        if error.errno in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS, errno.EINVAL):
+            raise UnsupportedVolume("Choose an APFS volume for this project.") from error
+        raise
+    os.unlink(first, dir_fd=folder)
+    os.unlink(second, dir_fd=folder)
+
+
 def create(path, files):
     """Publish a complete new folder only if its name remains available."""
     with _checked():
@@ -311,6 +332,7 @@ def create(path, files):
             with _walk([staged], parent) as fd:
                 token = _id(os.fstat(fd))
                 try:
+                    _check_replacement(fd)
                     for name, data in files.items():
                         *parts, leaf = name.split("/")
                         with _walk(parts, fd, make=True) as folder:

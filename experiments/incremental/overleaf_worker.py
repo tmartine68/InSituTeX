@@ -17,7 +17,7 @@ from overleaf_exchange import Exchange, ExchangeError, find, link, respect_retry
 from overleaf_transport import OverleafTransport, TransportFailure, normalize_url, probe_git
 from project_inputs import render_inputs
 from project_folders import folder_request
-from working_files import WorkingError, WorkingChanged
+from working_files import UnsupportedVolume, WorkingError, WorkingChanged
 from project_paths import TEXT_SUFFIXES, TransportError, UnsafeProject, validate_paths
 from project_store import Store, StaleVersion, _directory, _read, _write
 
@@ -321,6 +321,8 @@ def response(store, message, factory):
         return {"error": "stale"}
     except WorkingChanged:
         return {"error": "external"}
+    except UnsupportedVolume:
+        return {"error": "volume"}
     except WorkingError:
         return {"error": "folder"}
     except UnsafeProject as exc:

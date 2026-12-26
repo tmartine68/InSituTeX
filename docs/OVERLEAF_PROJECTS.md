@@ -134,6 +134,9 @@ Allow access to Documents if macOS asks.
   project files and leaves the original in place. Check the new location
   in Finder before removing an old copy. Moving a folder yourself in Finder
   breaks its link to the editor.
+- Use an APFS disk for working folders. Some disks, including Mac OS
+  Extended (HFS+), cannot perform the file exchange used to protect
+  concurrent edits. In Situ TeX checks a new location before switching.
 
 ### Editing in another app
 

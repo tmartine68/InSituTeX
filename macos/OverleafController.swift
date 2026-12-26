@@ -40,6 +40,7 @@ private struct ExchangeProblem: LocalizedError {
         case "editing": return "Finish the current edit or dialog, then try again."
         case "external": return "Files changed outside In Situ TeX. Choose Overleaf → Review Folder Changes before saving or syncing."
         case "folder": return "Check the project folder and its permissions. Use Overleaf → Change Project Folder to select a writable location."
+        case "volume": return "This disk can’t safely replace project files. Choose a folder on an APFS disk. Your saved project is still available in File → Saved Overleaf Projects."
         case "recovery": return "Couldn’t save the recovery ZIP. Choose a location outside the project folder. Both versions are still available."
         case "save": return "Couldn’t finish the local save. Check the editor message before leaving this project."
         case "reload": return "Reopen the saved project to load the latest files before continuing to edit."
@@ -999,6 +1000,7 @@ extension OverleafController {
             switch (error as? ExchangeProblem)?.code {
             case "stale", "editing", "busy": queueFolderCheck()
             case "external": setFolderNotice("Files changed · Review Folder Changes…")
+            case "volume": setFolderNotice("Choose an APFS disk · Change Project Folder…")
             case "mainFile": setFolderNotice("Restore the main file · Review Folder Changes…")
             default: setFolderNotice("Check project folder · Change Project Folder…")
             }

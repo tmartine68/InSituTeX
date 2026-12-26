@@ -1,5 +1,6 @@
 """Folder integration through the real native worker APIs and a synthetic peer."""
 import base64
+import errno
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -87,6 +88,17 @@ class ProjectFolders(unittest.TestCase):
         self.assertEqual(self.call("folder", parent=str(alias))["error"], "folder")
         self.assertEqual(list(target.iterdir()), [])
         self.assertEqual(self.call("folder")["folder"], "")
+
+    def test_volume_without_file_exchange_is_rejected_before_binding(self):
+        with patch("working_files._rename", side_effect=OSError(errno.ENOTSUP, "no swap")) as op:
+            result = self.call("folder", parent=str(self.parent), name="Paper")
+        self.assertTrue(op.call_args.kwargs["exchange"])
+        self.assertEqual(result, {"error": "volume"})
+        self.assertFalse((self.parent/"Paper").exists())
+        self.assertEqual(self.call("folder")["folder"], "")
+        self.assertEqual(dict(self.store.read(self.pid).files), FILES)
+        self.create(name="Paper")
+        self.assertEqual(self.folder, self.parent/"Paper")
 
     def test_changed_while_editing_recovery_and_exact_review(self):
         self.create()
