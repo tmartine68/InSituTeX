@@ -8,6 +8,9 @@ final class SettingsController: NSWindowController, NSWindowDelegate, NSTextFiel
     let texBinField = NSTextField()
     let pythonField = NSTextField()
     let rootField = NSTextField()
+    #if INSITUTEX_OVERLEAF
+    let projectsField = NSTextField()
+    #endif
     let resetButton = NSButton(title: "Use Automatic Paths", target: nil, action: nil)
     let checkButton = NSButton(title: "Recheck", target: nil, action: nil)
     let installButton = NSButton(title: "Install Missing Packages…", target: nil, action: nil)
@@ -51,7 +54,13 @@ final class SettingsController: NSWindowController, NSWindowDelegate, NSTextFiel
 
     required init?(coder: NSCoder) { fatalError("Settings requires a tool configuration") }
 
-    private var fields: [NSTextField] { [texBinField, pythonField, rootField] }
+    private var fields: [NSTextField] {
+        #if INSITUTEX_OVERLEAF
+        [texBinField, pythonField, rootField, projectsField]
+        #else
+        [texBinField, pythonField, rootField]
+        #endif
+    }
     private var paths: ToolPaths {
         ToolPaths(texBin: texBinField.stringValue, python: pythonField.stringValue, root: rootField.stringValue)
     }
@@ -93,11 +102,11 @@ final class SettingsController: NSWindowController, NSWindowDelegate, NSTextFiel
         hint.textColor = .secondaryLabelColor
         hint.font = .systemFont(ofSize: 12)
         add(hint)
-        let names = ["TeX tools folder", "Python executable", "In Situ TeX folder"]
-        let descriptions = [
-            "Choose the folder containing xelatex, kpsewhich and the other TeX programs.",
-            "Choose the Python executable with PyMuPDF installed.",
-            "Choose the In Situ TeX source folder containing the editor and its built engines."
+        let options = [
+            ("TeX tools folder", "Choose the folder containing xelatex, kpsewhich and the other TeX programs."),
+            ("Python executable", "Choose the Python executable with PyMuPDF installed."),
+            ("In Situ TeX folder", "Choose the In Situ TeX source folder containing the editor and its built engines."),
+            ("Overleaf Projects Folder", "Choose a parent folder for new projects. Each paper gets its own subfolder.")
         ]
         let grid = NSGridView()
         for (index, field) in fields.enumerated() {
@@ -105,22 +114,32 @@ final class SettingsController: NSWindowController, NSWindowDelegate, NSTextFiel
             field.usesSingleLineMode = true
             field.lineBreakMode = .byTruncatingMiddle
             field.placeholderString = "Automatic"
-            field.toolTip = descriptions[index]
-            field.setAccessibilityLabel(names[index])
+            let (name, description) = options[index]
+            field.toolTip = description
+            field.setAccessibilityLabel(name)
             field.setContentHuggingPriority(.defaultLow, for: .horizontal)
             field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             let browse = NSButton(title: "Choose…", target: self, action: #selector(choose(_:)))
             browse.tag = index
-            browse.toolTip = descriptions[index]
-            browse.setAccessibilityLabel("Choose " + names[index])
+            browse.toolTip = description
+            browse.setAccessibilityLabel("Choose " + name)
             browseButtons.append(browse)
-            grid.addRow(with: [NSTextField(labelWithString: names[index]), field, browse])
+            grid.addRow(with: [NSTextField(labelWithString: name), field, browse])
         }
         grid.column(at: 0).xPlacement = .trailing
         grid.column(at: 1).xPlacement = .fill
         grid.yPlacement = .center
         grid.rowSpacing = 8
         add(grid)
+        #if INSITUTEX_OVERLEAF
+        projectsField.stringValue = OverleafFolders.preference
+        projectsField.placeholderString = OverleafFolders.defaultParent
+        let projectsHint = NSTextField(wrappingLabelWithString:
+            "This folder applies to new projects. For an existing paper, use Overleaf → Change Project Folder.")
+        projectsHint.font = .systemFont(ofSize: 12)
+        projectsHint.textColor = .secondaryLabelColor
+        add(projectsHint)
+        #endif
 
         listTitle.font = .boldSystemFont(ofSize: 13)
         spinner.style = .spinning
@@ -209,6 +228,9 @@ final class SettingsController: NSWindowController, NSWindowDelegate, NSTextFiel
         panel.prompt = "Choose"
         panel.canChooseFiles = field === pythonField
         panel.canChooseDirectories = !panel.canChooseFiles
+        #if INSITUTEX_OVERLEAF
+        panel.canCreateDirectories = field === projectsField
+        #endif
         panel.showsHiddenFiles = panel.canChooseFiles
         panel.resolvesAliases = false
         let current = field.stringValue.isEmpty ? field.placeholderString ?? "" : field.stringValue
@@ -415,7 +437,13 @@ final class SettingsController: NSWindowController, NSWindowDelegate, NSTextFiel
             self.setBusy(checking: false, applying: true)
             self.message("Applying changes to the local editor…")
             do {
+                #if INSITUTEX_OVERLEAF
+                let folder = try OverleafFolders.validate(self.projectsField.stringValue)
+                #endif
                 try await self.apply(input, tools)
+                #if INSITUTEX_OVERLEAF
+                OverleafFolders.preference = folder
+                #endif
                 self.applied = true
                 self.setBusy(checking: false, applying: false)
                 self.close()

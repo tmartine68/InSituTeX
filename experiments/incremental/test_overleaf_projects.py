@@ -385,7 +385,8 @@ class LinkedProjects(unittest.TestCase):
         runtime = self.folder / "In Situ TeX.app"
         runtime.mkdir()
         for name in ("overleaf_worker", "overleaf_exchange", "overleaf_sync", "overleaf_merge",
-                     "overleaf_transport", "project_paths", "project_inputs", "project_store"):
+                     "overleaf_transport", "project_paths", "project_inputs", "project_store",
+                     "project_folders", "working_files"):
             shutil.copyfile(Path(__file__).with_name(name + ".py"), runtime / (name + ".py"))
         store = self.folder / "Saved Papers"
         command = [sys.executable, "-EsB", str(runtime / "overleaf_worker.py"), "--store", str(store)]

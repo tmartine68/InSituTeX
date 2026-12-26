@@ -94,7 +94,7 @@
     return flush();
   }
   function observe() {
-    if (!persisted) return;
+    if (!persisted || boundary?.folder) return;
     // Native menu commands, undo and replay of queued page typing can
     // advance the revision without another DOM input event.
     if (revision!==observedRevision) {
@@ -176,12 +176,30 @@
     }
     return {version,generation,revision};
   }
+  // An edit made on disk may have prevented the ordinary local save.
+  // Do not flush over those files. Hold the view still while the native
+  // dialog saves a recovery ZIP and reviews the exact external revision.
+  function captureFolder() {
+    if (!persisted || writing || boundary || composing || drag || sourcePointer!==null ||
+        pendingKeys.length || exporting || inFlight || document.body.inert ||
+        document.querySelector('dialog[open]')) return null;
+    const next=capture(), changes=delta(next.files);
+    for (const path of created)
+      if (!Object.hasOwn(next.files,path)) changes[path]=null;
+    boundary={folder:true,retry:!!timer,revision,focus:document.activeElement};
+    clearTimeout(timer);
+    timer=null;
+    document.body.inert=true;
+    return {version,changes,additions:added(changes),active:next.active,draft:next.draft,
+            recovery:changed() || draft() || persisted.draft!=null};
+  }
   function releaseSync() {
     if (!boundary) return;
-    const {focus}=boundary;
+    const {focus,retry}=boundary;
     boundary=null;
     document.body.inert=false;
     if (focus?.isConnected) focus.focus({preventScroll:true});
+    if (retry) observe();
   }
   function didSync(nextVersion,state,waiting) {
     if (!boundary || boundary.revision!==revision || changed() || draft())
@@ -299,7 +317,7 @@
     const bytes=Uint8Array.from(atob(result.bytes),c=>c.charCodeAt(0));
     return new Response(bytes,{headers:{'Content-Type':type}});
   }
-  window.localProject={observe,flush,finish,reopen,post,include,captureSync,didSync,releaseSync,
+  window.localProject={observe,flush,finish,reopen,post,include,captureSync,captureFolder,didSync,releaseSync,
                         loaded:()=>!!persisted,
                         generation:()=>generation,
                         pending:()=>pending,

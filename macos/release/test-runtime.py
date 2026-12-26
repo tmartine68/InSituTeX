@@ -161,6 +161,51 @@ print(json.dumps(dict(error=error, id=pid)))
           'Packaged checkpoint differs from an independent render')
     print('Passed persistent preview, compact source maps, paired save and stale-write rejection.')
 
+    # Start with an existing, unsent edit. Materialize the saved bytes and
+    # exercise both directions using only the temporary home and workers.
+    parent = work/'Documents/Overleaf'
+    parent.mkdir(parents=True, exist_ok=True)
+    name = 'Example paper'
+    folder = parent/name
+    # WebKit's managed messages only reach project_worker. Folder access
+    # goes through the separate native Overleaf worker.
+    for op in ('folder', 'adopt', 'relocate'):
+        denied = call(project, op=op, version=receipt['version'], parent=str(parent), name=name)
+        check(denied.get('error') and not folder.exists(), 'Folder control leaked through the editor worker')
+    info = call(client, op='folder', id=pid, parent=str(parent), name=name)
+    check(info.get('folder') == str(folder) and not info['changes']
+          and (folder/chapter).read_bytes() == edit.encode()
+          and (folder/'main.tex').read_bytes() == files['main.tex'].encode(),
+          'Working folder did not preserve the pending project')
+    inside = edit.replace('Green  letters', 'Blue letters')
+    next_save = call(project, **dict(write, version=receipt['version'], changes={chapter:inside}))
+    check(next_save.get('pending') and (folder/chapter).read_bytes() == inside.encode(),
+          'A saved page edit did not reach the working folder')
+    outside = inside.replace('Blue letters', 'External edit')
+    (folder/chapter).write_bytes(outside.encode())
+    report = call(client, op='folder', id=pid)
+    check(report.get('changes') == [chapter], 'External edit missing from review')
+    stale = call(project, **dict(write, version=next_save['version']))
+    check(stale.get('error') and (folder/chapter).read_bytes() == outside.encode(),
+          'An editor save overwrote external changes')
+    rescue = call(project, **dict(write, op='recovery', version=next_save['version']))
+    with ZipFile(BytesIO(b64decode(rescue['bytes'], validate=True))) as archive:
+        check(archive.read(chapter) == edit.encode() and (folder/chapter).read_bytes() == outside.encode(),
+              'The recovery ZIP did not preserve both sides of a simultaneous edit')
+    approval = dict(op='adopt', id=pid, version=report['version'], digest=report['digest'])
+    check(call(client, **approval).get('error'), 'Imported external changes without approval')
+    accepted = call(client, **approval, trusted=True)
+    check(accepted.get('changes') == [] and call(project, op='open')['files'][chapter] == outside,
+          'Failed to reopen the approved external edit')
+    new_parent = work/'Other projects'
+    new_parent.mkdir()
+    moved = call(client, op='relocate', id=pid, parent=str(new_parent), version=accepted['version'])
+    check(Path(moved['folder']).parent == new_parent
+          and (Path(moved['folder'])/chapter).read_bytes() == outside.encode()
+          and call(client, op='status', id=pid)['pending'],
+          'The working folder or pending edits were lost on relocation')
+    print('Passed project folder migration, save, external review and relocation.')
+
 
 def test(runtime, work):
     python = [str(runtime/'python/bin/python3'), '-E', '-s', '-B']
@@ -240,8 +285,8 @@ with pymupdf.open(stream=sys.stdin.buffer.read(), filetype='pdf') as doc:
             check(request(path), f'Empty resource {path}')
         for name in ('managed.js', *WORKERS):
             request('/' + name, expected=404)
-        for path in ('/sync', '/overleaf'):
-            request(path, {'op': 'status'}, expected=403)
+        for op in ('sync', 'overleaf', 'folder', 'adopt', 'relocate'):
+            request('/' + op, {'op': op}, expected=403)
 
         sample = request('/sample.tex').decode()
         before = render(dict(source=sample, revision=1))

@@ -430,3 +430,55 @@ test('typing during a slow automatic capture or apply drains local saves and lea
     project.releaseSync();
   }
 });
+
+test('folder review freezes unsaved edits and drafts for recovery without flushing over external files',async()=>{
+  const {ui,project,store,change,writes,autosave}=await editor();
+  const newImage='figures/new.png';
+  change(chapter,'Typing in the editor',{[newImage]:'data:image/png;base64,AA=='});
+  ui.input.value='Unapplied draft';
+  const copy=project.captureFolder();
+  assert.equal(copy.recovery,true);
+  assert.equal(copy.version,store.version);
+  assert.equal(copy.active,chapter);
+  assert.equal(copy.draft,ui.input.value);
+  assert.equal(copy.changes[chapter],'Typing in the editor');
+  assert.equal(copy.changes[newImage],'data:image/png;base64,AA==');
+  assert.deepEqual([...copy.additions],[newImage]);
+  assert.equal(project.captureFolder(),null);
+  assert.equal(await project.captureSync(true),null);
+  assert.equal(writes.length,0);
+  assert.equal(ui.document.body.inert,true);
+  project.releaseSync();
+  assert.equal(ui.document.body.inert,false);
+  assert.equal(ui.input.value,copy.draft);
+  assert.equal(project.dirty(),true);
+  autosave();
+  await project.flush();
+  assert.equal(store.draft,copy.draft);
+  assert.equal(project.captureFolder().recovery,true,'a saved draft still needs a backup');
+  project.releaseSync();
+});
+
+test('folder reload waits for outstanding edits and captures the final stored version',async()=>{
+  const {ui,store,project,delay,change,listeners}=await editor();
+  change(chapter,'Finishing the local save');
+  const release=delay(), save=project.flush();
+  assert.equal(project.captureFolder(),null);
+  release();
+  await save;
+  for (const [key,value] of Object.entries({inFlight:true,drag:{id:3},sourcePointer:5,exporting:true,pendingKeys:['x']})) {
+    const before=ui[key];
+    ui[key]=value;
+    assert.equal(project.captureFolder(),null);
+    ui[key]=before;
+  }
+  listeners.compositionstart();
+  assert.equal(project.captureFolder(),null);
+  listeners.compositionend();
+  const clean=project.captureFolder();
+  assert.equal(clean.version,store.version);
+  assert.equal(clean.recovery,false);
+  assert.equal(Object.keys(clean.changes).length,0);
+  project.releaseSync();
+  assert.equal(ui.document.body.inert,false);
+});

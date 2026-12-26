@@ -8,9 +8,9 @@ alongside the page. Both views edit the same ordinary `.tex` files.
 
 In Situ TeX is an experimental macOS word processor. It runs locally in its
 own window using AppKit, WebKit and a TeX engine. Editing local files needs
-no account. Version 1.9 speeds up typing, adds paragraph editing on the
-page and offers [automatic Overleaf sync](docs/OVERLEAF_PROJECTS.md)
-for projects you choose.
+no account. Version 1.9.1 saves Overleaf projects as ordinary files you
+can open in Finder or edit in another program. The app checks for changes
+before saving or syncing.
 
 > **Use trusted files and keep a backup.** TeX can execute code. Compilation
 > runs with your local permissions. Keep the editor service on loopback and
@@ -18,7 +18,7 @@ for projects you choose.
 
 ## Download for Mac
 
-[**Download In Situ TeX 1.9.0 for Apple Silicon**](https://github.com/tmartine68/InSituTeX/releases/download/v1.9.0/InSituTeX-1.9.0-macOS-arm64.dmg)
+[**Download In Situ TeX 1.9.1 for Apple Silicon**](https://github.com/tmartine68/InSituTeX/releases/download/v1.9.1/InSituTeX-1.9.1-macOS-arm64.dmg)
 · [All releases and source downloads](https://github.com/tmartine68/InSituTeX/releases)
 
 1. Use an Apple Silicon Mac with macOS 26 or later and a full
@@ -29,7 +29,7 @@ for projects you choose.
    Local editing works without Homebrew, Xcode or a copy of this repository.
    Optional Overleaf sync requires Git from Apple's Command Line Tools or Xcode.
 
-The 1.9.0 app and disk image are signed with Developer ID and notarized by
+The 1.9.1 app and disk image are signed with Developer ID and notarized by
 Apple. macOS may still ask you to confirm the first launch of a downloaded
 app. The release includes SHA-256 checksums and corresponding source.
 
@@ -70,7 +70,17 @@ that project, an Overleaf Git token and Apple's Command Line Tools or Xcode.
    send requires approval for that project. Use **Review Changes…** to
    resolve conflicts, then sync again.
 
-**Automatic sync is off by default**, including for projects saved in 1.8.
+**Find your files.** Open a saved project in 1.9.1 to create its folder
+under `~/Documents/Overleaf/`, including applied edits waiting to sync.
+Choose **Overleaf → Show in Finder** to see the files. Set a different
+default in **Settings → Overleaf Projects Folder** or move one project
+with **Overleaf → Change Project Folder…**. See the
+[project folder guide](docs/OVERLEAF_PROJECTS.md#where-your-work-lives)
+for reviewing external edits and recovering drafts.
+
+**Automatic sync is off by default.** Projects that already have a
+schedule keep it on upgrade. Accepting external edits switches that
+project back to manual sync and requires fresh approval to send.
 Choose **Overleaf → Automatic Sync** to set an interval for the open project.
 This authorizes sending saved edits, including any already waiting on your Mac.
 Review incoming files with **Sync Now** before applying them locally.

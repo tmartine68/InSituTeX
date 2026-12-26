@@ -352,38 +352,56 @@ class Store:
             state, parent = self._current(folder, project_id)
             if type(expected_version) is not int or expected_version != state.version:
                 raise StaleVersion("Another save changed this project. Reopen before editing.")
-            changes = dict(changes)
-            hashes = state.hashes.copy()
-            for name, data in changes.items():
-                validate_paths([name])
-                if data is None:
-                    if name not in hashes:
-                        raise ValueError(f"Cannot delete missing file {name!r}")
-                    del hashes[name]
-                elif isinstance(data, bytes):
-                    hashes[name] = sha256(data).hexdigest()
-                else:
-                    raise ValueError(f"Expected bytes or explicit deletion for {name!r}")
-            validate_paths(hashes)
-            if state.root not in hashes:
-                raise ValueError("Cannot remove the main file")
-            if not isinstance(active, str) or active not in hashes or not active.endswith((".tex", ".bib")):
-                raise ValueError(f"Invalid active source {active!r}")
-            if draft is not None and not isinstance(draft, str):
-                raise ValueError("Expected draft source text")
-            changed = hashes != state.hashes
-            if not changed and active == state.active and draft == state.draft:
-                return state
-            for name, data in changes.items():
-                if data is not None and hashes[name] != state.hashes.get(name):
-                    _put(folder, data)
-            draft_hash = None if draft is None else _put(folder, draft.encode())
-            return self._commit(folder, dict(
-                project_id=project_id, version=state.version + 1, parent=parent,
-                generation=state.generation + changed, hashes=hashes, root=state.root,
-                active=active, draft=draft_hash, trusted=state.trusted and not (external and changed),
-                upstream=state.upstream, receipt=state.receipt,
-                baseline=state.baseline if state.receipt else None))
+            return self._save_locked(folder, state, parent, changes, active, draft, external=external)
+
+    def _save_locked(self, folder, state, parent, changes, active, draft, *,
+                     external=False, reviewed=False):
+        from project_folders import write_files
+
+        project_id = state.project_id
+        changes = dict(changes)
+        hashes = state.hashes.copy()
+        for name, data in changes.items():
+            validate_paths([name])
+            if data is None:
+                if name not in hashes:
+                    raise ValueError(f"Cannot delete missing file {name!r}")
+                del hashes[name]
+            elif isinstance(data, bytes):
+                hashes[name] = sha256(data).hexdigest()
+            else:
+                raise ValueError(f"Expected bytes or explicit deletion for {name!r}")
+        validate_paths(hashes)
+        if state.root not in hashes:
+            raise ValueError("Cannot remove the main file")
+        if not isinstance(active, str) or active not in hashes or not active.endswith((".tex", ".bib")):
+            raise ValueError(f"Invalid active source {active!r}")
+        if draft is not None and not isinstance(draft, str):
+            raise ValueError("Expected draft source text")
+        changed = hashes != state.hashes
+        if not changed and active == state.active and draft == state.draft:
+            return state
+        for name, data in changes.items():
+            if data is not None and hashes[name] != state.hashes.get(name):
+                _put(folder, data)
+        draft_hash = None if draft is None else _put(folder, draft.encode())
+        if not reviewed:
+            write_files(folder, state, hashes)
+        return self._commit(folder, dict(
+            project_id=project_id, version=state.version + 1, parent=parent,
+            generation=state.generation + changed, hashes=hashes, root=state.root,
+            active=active, draft=draft_hash, trusted=state.trusted and not (external and changed),
+            upstream=state.upstream, receipt=state.receipt,
+            baseline=state.baseline if state.receipt else None))
+
+    def checked_for_sync(self, project_id):
+        """Pin the last reviewed version only if disk still agrees."""
+        from project_folders import write_files
+
+        with self._locked(project_id) as folder:
+            state, _ = self._current(folder, project_id)
+            write_files(folder, state, state.hashes)
+            return state
 
     def confirm(self, project_id, expected_version, *, upstream, baseline, hashes, receipt):
         """Publish a reviewed exchange. Both manifests reference pinned blobs.
@@ -405,6 +423,8 @@ class Store:
                 raise UnsafeProject("Cannot apply the reviewed exchange to this project.")
             for key in (set(baseline.values()) | set(hashes.values())) - set(state.hashes.values()):
                 _blob(folder, key)
+            from project_folders import write_files
+            write_files(folder, state, hashes)
             return self._commit(folder, dict(
                 project_id=project_id, version=state.version + 1, parent=parent,
                 generation=state.generation + (hashes != state.hashes), hashes=hashes,

@@ -16,11 +16,13 @@
     <key>CFBundleIconFile</key>
     <string>In Situ TeX.icns</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.9.0</string>
+    <string>1.9.1</string>
     <key>CFBundleVersion</key>
-    <string>16</string>
+    <string>18</string>
     <key>NSHumanReadableCopyright</key>
     <string>In Situ TeX contributors · GNU AGPLv3 · Provided without warranty</string>
+    <key>NSDocumentsFolderUsageDescription</key>
+    <string>In Situ TeX saves Overleaf projects in Documents so you can work on the same files in Finder and other editors.</string>
     <key>NSHighResolutionCapable</key>
     <true/>
 </dict>

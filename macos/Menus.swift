@@ -36,6 +36,7 @@ extension Editor: NSMenuItemValidation {
         #if INSITUTEX_OVERLEAF
         command(file, "Open from Overleaf…", "overleaf.open", "o", [.command, .option])
         command(file, "Saved Overleaf Projects…", "overleaf.projects")
+        command(file, "Show in Finder", "overleaf.reveal")
         #else
         command(file, "Open from Overleaf…", "overleaf.open")
         #endif
@@ -86,6 +87,9 @@ extension Editor: NSMenuItemValidation {
         #if INSITUTEX_OVERLEAF
         command(sync, "Open from Overleaf…", "overleaf.open")
         command(sync, "Saved Overleaf Projects…", "overleaf.projects")
+        command(sync, "Show in Finder", "overleaf.reveal")
+        command(sync, "Change Project Folder…", "overleaf.relocate")
+        command(sync, "Review Folder Changes…", "overleaf.folderReview")
         sync.addItem(.separator())
         #endif
         command(sync, "Sync Now", "overleaf.sync", "s", [.command, .option])
@@ -126,17 +130,18 @@ extension Editor: NSMenuItemValidation {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
         let base = "https://github.com/tmartine68/InSituTeX"
         let localBuild = Bundle.main.object(forInfoDictionaryKey: "InSituTeXLocalBuild") as? Bool == true
+        let publicSource = Bundle.main.object(forInfoDictionaryKey: "InSituTeXSourceURL") as? String == base
         let panel = NSAlert()
         panel.messageText = "In Situ TeX \(version)"
         panel.informativeText = "You can share and modify In Situ TeX under the GNU Affero General Public License, version 3. It comes without warranty. " +
-            (localBuild ? "This local build may include changes beyond the latest public release." :
+            (localBuild || publicSource ? "This local build may include changes beyond the latest public release." :
                 "The release includes the corresponding source and build instructions.")
-        panel.addButton(withTitle: localBuild ? "View Public Releases" : "View Release and Source")
+        panel.addButton(withTitle: publicSource ? "View Public Source" : (localBuild ? "View Public Releases" : "View Release and Source"))
         panel.addButton(withTitle: "Close")
         panel.addButton(withTitle: "View License")
         let choice = panel.runModal()
         if choice == .alertFirstButtonReturn {
-            NSWorkspace.shared.open(URL(string: base + (localBuild ? "/releases" : "/releases/tag/v" + version))!)
+            NSWorkspace.shared.open(URL(string: publicSource ? base : base + (localBuild ? "/releases" : "/releases/tag/v" + version))!)
         } else if choice == .alertThirdButtonReturn {
             let local = Bundle.main.resourceURL!.appendingPathComponent("Notices/LICENSE")
             NSWorkspace.shared.open(FileManager.default.fileExists(atPath: local.path)

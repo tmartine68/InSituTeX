@@ -60,8 +60,9 @@ In Situ TeX comments written as `\todo` and line spacing written with
 
 ## Automatic sync
 
-Automatic sync starts **Off** for every project, including previously
-saved copies. Check your agreement before enabling scheduled Git access.
+Automatic sync starts **Off** for new projects and copies saved before
+1.9.0. Upgrading to 1.9.1 keeps existing schedules. Check your agreement
+before enabling scheduled Git access.
 [Overleaf’s Git guide](https://docs.overleaf.com/integrations-and-add-ons/git-integration-and-github-synchronization/git-integration)
 warns about rate limits from frequent checks. The intervals below are
 app settings. They do not establish permission under
@@ -113,10 +114,56 @@ branch layouts are refused.
 
 ## Where your work lives
 
-The downloaded app keeps its copies in
-`~/Library/Application Support/In Situ TeX/Overleaf`. **Save a Copy…**
-exports a portable ZIP. Keep a separate backup of anything you haven't
-sent, including unapplied drafts.
+### Working folders in the 1.9.1 Mac app
+
+The regular app gives each paper a folder under `~/Documents/Overleaf/`
+by default. Open a paper and choose **Overleaf → Show in Finder** to see
+its actual location. The folder contains ordinary LaTeX, BibTeX, figure
+and supporting files with the original subfolders. Applied edits go into
+those files as you work, including when you are offline or disconnected.
+Allow access to Documents if macOS asks.
+
+- Choose **In Situ TeX → Settings… → Overleaf Projects Folder** to set the
+  parent folder for new projects. Clear the field to restore the default.
+  Existing projects stay where they are.
+- When opening a new project, give it a local name and optionally choose
+  another parent folder. A name already in use gets a numbered suffix.
+- To relocate an existing paper use **Overleaf → Change Project Folder…**.
+  Choose the folder that should contain the paper. On the same disk the
+  app moves the project folder. On a different disk it copies the applied
+  project files and leaves the original in place. Check the new location
+  in Finder before removing an old copy. Moving a folder yourself in Finder
+  breaks its link to the editor.
+
+### Editing in another app
+
+Save in your other editor. In Situ TeX checks the open project for changes
+and prompts you to review them. You can also choose **Overleaf → Review
+Folder Changes…**. Review added, changed and removed files. Select **Trust
+and Reload** only if you trust the new files. Reload clears Undo. If the
+files change again during review you need to review the new version.
+
+Until you accept the changes or restore the old files, the editor protects
+the changed files against saves and syncs. If you have a draft or unsaved
+text in In Situ TeX, use **Review Folder Changes…** and save a recovery ZIP
+outside the project first. It contains the editor's version, including your
+draft. After reloading you can compare the two versions. A reload turns off
+automatic sync for that paper. Review the files before authorizing another
+send or turning automatic sync back on.
+
+Avoid storing unrelated files in a project folder. Newly added files can
+become part of the next sync. Common TeX build products and editor backup
+files are ignored unless already tracked. Restore a missing main file
+before reloading. Avoid symbolic links inside the project.
+
+### Private history and older versions
+
+The regular app keeps version history, pending sync information, unapplied
+drafts and recovery data in `~/Library/Application Support/In Situ TeX/Overleaf`.
+Leave that directory intact. In 1.9.0 it also holds the only live local
+copy. Opening one of those projects in 1.9.1 creates ordinary files from
+the latest applied version, including unsent edits. **File → Save a Copy…**
+exports a separate ZIP. Keep backups of anything you haven't sent.
 
 The optional source build (`bash macos/build.sh --overleaf`) uses a
 different workspace named `Overleaf Projects` and separate Keychain

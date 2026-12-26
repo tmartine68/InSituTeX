@@ -16,6 +16,8 @@ import sys
 from overleaf_exchange import Exchange, ExchangeError, find, link, respect_retry
 from overleaf_transport import OverleafTransport, TransportFailure, normalize_url, probe_git
 from project_inputs import render_inputs
+from project_folders import folder_request
+from working_files import WorkingError, WorkingChanged
 from project_paths import TEXT_SUFFIXES, TransportError, UnsafeProject, validate_paths
 from project_store import Store, StaleVersion, _directory, _read, _write
 
@@ -242,6 +244,8 @@ def dispatch(store, message, factory):
     if not isinstance(pid, str) or not re.fullmatch("[0-9a-f]{32}", pid):
         raise Problem("unlinked")
     exchange = Exchange(store, pid, live_schedule=factory is overleaf)
+    if op in ("folder", "relocate", "adopt") and factory in (overleaf, simulation):
+        return folder_request(exchange, message)
     if factory is pilot and exchange.status()["destination"] != destination:
         raise Problem("pilotProject")
     if op == "status":
@@ -315,6 +319,10 @@ def response(store, message, factory):
         return {"error": exc.code}
     except StaleVersion:
         return {"error": "stale"}
+    except WorkingChanged:
+        return {"error": "external"}
+    except WorkingError:
+        return {"error": "folder"}
     except UnsafeProject as exc:
         # Validation errors may identify an unsupported relative path. Keep
         # arbitrary diagnostic strings out, including any submitted credential.

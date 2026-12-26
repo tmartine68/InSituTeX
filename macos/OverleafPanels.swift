@@ -378,7 +378,8 @@ final class OverleafPanels {
     }
     #endif
 
-    func trust(paths: [String], roots: [String], named: ((String) -> Void)? = nil) -> String? {
+    func trust(paths: [String], roots: [String], named: ((String) -> Void)? = nil,
+               parent: String? = nil, customLocation: ((Bool) -> Void)? = nil) -> String? {
         let tree = source(paths.joined(separator: "\n"), label: "Project files", height: 185)
         guard !roots.isEmpty else {
             show(panel("No main document found", "Check that the project has a supported main .tex file."),
@@ -399,6 +400,15 @@ final class OverleafPanels {
         name.placeholderString = "Project name on this Mac"
         name.setAccessibilityLabel("Project name on this Mac")
         labels += [NSTextField(labelWithString: "Local name (optional)"), name]
+        let custom = NSButton(checkboxWithTitle: "Choose a different parent folder…", target: nil, action: nil)
+        if let parent {
+            let location = NSTextField(labelWithString: "New project folder inside " + parent)
+            location.lineBreakMode = .byTruncatingMiddle
+            location.toolTip = parent
+            location.font = .systemFont(ofSize: 12)
+            location.textColor = .secondaryLabelColor
+            labels += [location, custom]
+        }
         #endif
         labels += [NSTextField(labelWithString: "Main LaTeX file"), popup]
         guard show(alert, views: labels, explicit: true) == .alertFirstButtonReturn else { return nil }
@@ -408,9 +418,28 @@ final class OverleafPanels {
         }
         #if INSITUTEX_OVERLEAF
         named?(name.stringValue)
+        customLocation?(custom.state == .on)
         #endif
         return roots[popup.indexOfSelectedItem]
     }
+
+    #if INSITUTEX_OVERLEAF
+    func trustFolder(_ paths: [String], folder: String, recovery: Bool, automatic: Bool) -> Bool {
+        var message = folder + "\n\nOnly reload files you trust. TeX can run code on this Mac. Reloading clears Undo."
+        if recovery {
+            message += " First save a ZIP of the editor contents, including your draft if present. Reloading will replace those edits with the files on disk."
+        }
+        if automatic { message += " Automatic sync will turn off for this paper." }
+        let alert = panel("Reload changes made outside In Situ TeX?", message,
+                          [recovery ? "Save a Copy and Reload…" : "Trust and Reload", "Cancel"])
+        let list = source(paths.joined(separator: "\n"), label: "Changed files", height: 165)
+        return show(alert, views: [list], explicit: true) == .alertFirstButtonReturn
+    }
+
+    func unchangedFolder(_ folder: String) {
+        show(panel("Your project folder is up to date", folder))
+    }
+    #endif
 
     func trustChanges(_ paths: [String]) -> Bool {
         let alert = panel("Trust the changes from Overleaf?",

@@ -18,6 +18,7 @@ class LocalBundleTests(unittest.TestCase):
         self.executable = self.contents/'MacOS/In Situ TeX'
         self.executable.parent.mkdir(parents=True)
         self.client = ('Open from Overleaf… overleaf.projects overleaf.interval.0 '
+                       'Overleaf Projects Folder Change Project Folder… '
                        'Enable automatic sync for this project? overleaf_worker.py project_worker.py').encode()
         self.executable.write_bytes(self.client)
         self.info = {'CFBundleIdentifier': 'io.github.tmartine68.InSituTeX',
@@ -54,6 +55,8 @@ class LocalBundleTests(unittest.TestCase):
 
     def test_worker_and_bridge_integrity(self):
         for name in ['managed.js', 'runtime/experiments/incremental/overleaf_worker.py',
+                     'runtime/experiments/incremental/project_folders.py',
+                     'runtime/experiments/incremental/working_files.py',
                      'runtime/experiments/incremental/live.py']:
             with self.subTest(name=name):
                 path = self.contents/'Resources'/name
@@ -86,6 +89,7 @@ class LocalBundleTests(unittest.TestCase):
                 self.executable.write_bytes(self.client + marker.encode())
                 bundle.verify_and_sign(self.app)
         for client in [b'Local editor', self.client.replace(b'overleaf.interval.0', b''),
+                       self.client.replace(b'Overleaf Projects Folder', b''),
                        self.client.replace(b'Enable automatic sync for this project?', b'')]:
             self.executable.write_bytes(client)
             with self.assertRaisesRegex(ValueError, 'native Overleaf client'):
@@ -94,6 +98,8 @@ class LocalBundleTests(unittest.TestCase):
 
     def test_private_files_even_outside_editor(self):
         for name in ['Resources/runtime/python/overleaf_worker.py', 'MacOS/git', 'Resources/private.zip',
+                     'Resources/runtime/python/lib/python3.14/project_folders.py',
+                     'Resources/runtime/python/lib/python3.14/working_files.py',
                      'Resources/runtime/python/lib/.git-credentials', 'Resources/Notices/token.txt',
                      'Resources/runtime/python/lib/account.keychain-db', 'Resources/Notices/managed.js',
                      'Resources/runtime/experiments/incremental/overleaf_pilot_fixture.py',

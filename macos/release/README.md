@@ -76,8 +76,10 @@ in the new checkout. The original v1.7.0 tag predates this option.
    With multiple identities, set `INSITUTEX_SIGNING_IDENTITY` in Terminal
    to the chosen 40-character fingerprint from
    `security find-identity -v -p codesigning` and run the helper there.
-3. Before a new release, update both version fields in `macos/Info.plist`
-   and the source link in `experiments/incremental/live.html`. From the
+3. Before a new public release, update both version fields in
+   `macos/Info.plist` and the source link in `experiments/incremental/live.html`.
+   Remove the `InSituTeXSourceURL` override from the property list to link
+   the Help menu to the matching GitHub release. From the
    repository root run `bash macos/release/make-release.sh --notarize`.
    This sends two signed disk images to Apple. It stops on
    missing credentials or failed checks without reverting to ad hoc signing.
@@ -131,8 +133,9 @@ exercise the signing decisions and failure paths without using an account.
 
 ## Overleaf sync
 
-Version 1.8.0 shipped with manual sync. Version 1.9.0 also includes
-per-project automatic sync, off by default. The client uses Apple's Git
+Version 1.8.0 introduced manual sync. Version 1.9.0 added optional
+per-project automatic sync. Version 1.9.1 adds working folders and
+review of external edits. The client uses Apple's Git
 installation when available. The image excludes Git, demo projects
 and pilot commands. The native app starts the bundled project and
 sync workers separately from the HTTP
@@ -143,7 +146,9 @@ and how the release and development workspaces differ.
 The packaged tests check missing Git without running the installer shim,
 reject demo and pilot modes, check schedule consent and persistence,
 and exercise offline saves, reopening, Find, rendering and PDF export
-on synthetic files. To check the exchange with a
+on synthetic files. In a temporary home they also check migration of
+pending edits into ordinary files, saving changes, recovery of simultaneous
+edits, approval of external changes and project relocation. To check the exchange with a
 local Git server and dummy credentials from a development checkout, run
 `python3 experiments/incremental/overleaf_test_http.py -v`.
 

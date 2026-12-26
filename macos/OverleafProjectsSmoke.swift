@@ -12,6 +12,14 @@ import WebKit
     let sync = editor.overleaf
     let ids = ["0123456789abcdef01234567", "0123456789abcdef01234568"]
     let names = ["Catalysis", "Spectroscopy"]
+    let parent = URL(fileURLWithPath: directory).deletingLastPathComponent()
+    let custom = parent.appendingPathComponent("Selected Location")
+    let moved = parent.appendingPathComponent("Relocated")
+    var selection = custom
+    var reveal: URL?
+    var folderReviews = 0
+    sync.testChooseFolder = { selection.path }
+    sync.testReveal = { reveal = $0 }
     var target = 0, trusts = 0, credentials = 0, closes = 0, warnings = 0, picks = 0
     var consents = 0
     var problem: String?
@@ -45,7 +53,17 @@ import WebKit
                 return .alertSecondButtonReturn
             }
             field.stringValue = names[target]
+            if target == 1 {
+                guard let choice = views.compactMap({ $0 as? NSButton }).first else {
+                    problem = "Missing custom folder option"
+                    return .alertSecondButtonReturn
+                }
+                choice.state = .on
+            }
             trusts += 1
+        } else if title.hasPrefix("Reload changes made outside") {
+            folderReviews += 1
+            if folderReviews == 1 { return .alertSecondButtonReturn }
         } else if title.hasPrefix("Changes are waiting") {
             closes += 1
             return .alertSecondButtonReturn // Keep this edit local across the switch.
@@ -130,6 +148,8 @@ import WebKit
     sync.advanceForTest(0)
 
     try await choose("Open from Overleaf…", "File", wait: "doc.source.includes('Shared measurements') && " + note)
+    try await choose("Show in Finder", "File", wait: note)
+    try require(reveal?.path == OverleafFolders.defaultParent + "/" + names[0], "default project location")
     let first = editor.project?.id
     try require(first != nil && credentials == 1 && trusts == 1, "first import")
     try scheduleIs("Off")
@@ -381,6 +401,43 @@ import WebKit
     try await choose("Undo", "Edit", wait: legacy)
     try await choose("Undo", "Edit", wait: chapterReady + " && !undoStack.length")
     print("Passed native ACS spacing, nested note, local save and undo.")
+    try await choose("Show in Finder", wait: note)
+    try require(reveal?.path == custom.path + "/" + names[1], "individual project location")
+    selection = moved
+    try await choose("Change Project Folder…", wait: note)
+    try await choose("Show in Finder", wait: note)
+    try require(reveal?.path == moved.path + "/" + names[1], "folder relocation")
+    let path = moved.appendingPathComponent(names[1]).appendingPathComponent("chapters/a.tex")
+    let local = try String(contentsOf: path, encoding: .utf8)
+    let replacement = local.replacingOccurrences(of: "violet", with: "purple")
+    try require(local != replacement, "editable project chapter")
+    try replacement.write(to: path, atomically: true, encoding: .utf8)
+    for _ in 0..<150 {
+        if folderReviews > 0 { break }
+        try await Task.sleep(nanoseconds: 100_000_000)
+    }
+    try require(folderReviews == 1, "external file detection")
+    try await ready(chapterReady)
+    try await choose("Review Folder Changes…", wait: "doc.source.includes('purple') && " + note)
+    try require(folderReviews == 2 && credentials == 3, "review without network or credential access")
+    try local.write(to: path, atomically: true, encoding: .utf8)
+    try await ready(chapterReady)
+    try require(folderReviews == 3, "automatic review after another external save")
+    print("Passed default folder, custom location, Show in Finder, relocation, external edit cancellation and trusted reload.")
+    let recovery = parent.appendingPathComponent("Recovery.zip")
+    sync.testRecoveryURL = recovery
+    try await js("""
+        panel(true);
+        input.value=input.value.replace('violet','turquoise');
+        input.dispatchEvent(new Event('input'))
+        """)
+    try await ready("draft() && input.value.includes('turquoise') && !window.localProject.dirty()")
+    try replacement.write(to: path, atomically: true, encoding: .utf8)
+    try await choose("Review Folder Changes…", wait: "!draft() && doc.source.includes('purple') && " + note)
+    try require(folderReviews == 4 && FileManager.default.fileExists(atPath: recovery.path), "draft recovery")
+    try local.write(to: path, atomically: true, encoding: .utf8)
+    try await ready(chapterReady)
+    print("Passed external review with a saved draft and a separate recovery ZIP.")
     if ProcessInfo.processInfo.environment["INSITUTEX_LATENCY_TEST"] == "1" {
         try require(editor.project?.id == second && disabled, "isolated latency fixture")
         try await measureProjectTyping(editor)

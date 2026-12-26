@@ -38,6 +38,9 @@ private struct ExchangeProblem: LocalizedError {
         case "stale": return "The project changed during sync. Your edits are saved locally. Choose Sync Now to retry."
         case "review": return "Use Review Changes in the Overleaf menu to resolve the remaining differences."
         case "editing": return "Finish the current edit or dialog, then try again."
+        case "external": return "Files changed outside In Situ TeX. Choose Overleaf → Review Folder Changes before saving or syncing."
+        case "folder": return "Check the project folder and its permissions. Use Overleaf → Change Project Folder to select a writable location."
+        case "recovery": return "Couldn’t save the recovery ZIP. Choose a location outside the project folder. Both versions are still available."
         case "save": return "Couldn’t finish the local save. Check the editor message before leaving this project."
         case "reload": return "Reopen the saved project to load the latest files before continuing to edit."
         case "demo": return "Choose one of the sample projects for this offline demonstration."
@@ -88,6 +91,18 @@ final class OverleafController {
     private var locallyPending = false
     private var activity = ""
     private var problem: String?
+    private var folderNotice: String?
+    #if INSITUTEX_OVERLEAF
+    private var folderPath: String?
+    private var folderWatch: FolderWatch?
+    private var folderCheck: Task<Void, Never>?
+    private var lastReview: String?
+    #if INSITUTEX_SMOKE
+    var testChooseFolder: (() -> String?)?
+    var testReveal: ((URL) -> Void)?
+    var testRecoveryURL: URL?
+    #endif
+    #endif
     #if INSITUTEX_SMOKE
     var testError: String?
     var testBeforeReply: (() async throws -> Void)?
@@ -151,11 +166,17 @@ final class OverleafController {
 
     func shutdown() {
         closed = true
+        #if INSITUTEX_OVERLEAF
+        stopFolderWatch()
+        #endif
         timer.stop()
     }
 
     func reset() {
         timer.stop()
+        #if INSITUTEX_OVERLEAF
+        stopFolderWatch()
+        #endif
         closed = false
         needsAttention = false
         activity = ""
@@ -179,6 +200,7 @@ final class OverleafController {
 
     private var summary: String {
         if activity == "open" { return "Opening project…" }
+        if let folderNotice { return folderNotice }
         if !connected { return url == nil ? "Saved locally" : "Disconnected · Saved locally" }
         if activity == "fetch" || activity == "sync" { return "Syncing…" }
         if offline { return pending ? "Offline · Local changes saved" : "Offline" }
@@ -202,6 +224,7 @@ final class OverleafController {
     private var nextCheck: String {
         if !connected || !automatic { return "Automatic Sync Off" }
         if paused { return "Automatic Sync Paused" }
+        if folderNotice != nil { return "Waiting for project folder review" }
         if offline { return "Waiting to reconnect" }
         if review || incoming { return "Waiting for review" }
         if needsAttention { return "Automatic sync needs attention · Sync Now" }
@@ -271,6 +294,9 @@ final class OverleafController {
             return false
         }
         if command == "open" || command == "projects" { return canOpen }
+        if ["reveal", "relocate", "folderReview"].contains(command) {
+            return editor.project?.linked == true && !busy
+        }
         if command == "return" { return id != nil && (!busy || fetching) }
         if command == "pause" { item.title = connected && paused ? "Resume Sync" : "Pause Sync" }
         if command == "forget" { return !simulated && url != nil && !busy }
@@ -278,12 +304,12 @@ final class OverleafController {
         guard connected, !busy else { return false }
         if command == "review" { return review }
         if command == "sync" {
-            return !paused && !schedule.isSleeping && schedule.isOnline && schedule.retryUntil(window: timer.id) == nil
+            return folderNotice == nil && !paused && !schedule.isSleeping && schedule.isOnline && schedule.retryUntil(window: timer.id) == nil
         }
         return true
     }
 
-    private func request(_ op: String, _ fields: Fields = [:]) async throws -> Fields {
+    private func request(_ op: String, _ fields: Fields = [:], for projectID: String? = nil) async throws -> Fields {
         guard !closed, let tools = editor.activeTools, let web = editor.web, web.url == editorURL else {
             throw ExchangeProblem("failed")
         }
@@ -292,7 +318,7 @@ final class OverleafController {
         #endif
         var message = fields
         message["op"] = op
-        message["id"] = id
+        message["id"] = projectID ?? id
         #if INSITUTEX_SMOKE
         if op == "sync", message["background"] as? Bool == true { testBackgroundRequests += 1 }
         #endif
@@ -338,7 +364,7 @@ final class OverleafController {
     private func configureSchedule() {
         guard !closed, connected, let id, editor.project?.linked == true else { timer.stop(); return }
         schedule.configure(window: timer.id, project: id, automatic: automatic, minutes: interval,
-                           paused: paused, blocked: review || incoming || needsAttention,
+                           paused: paused, blocked: review || incoming || needsAttention || folderNotice != nil,
                            retryUntil: status["retryUntil"] as? TimeInterval,
                            lastSuccess: Self.live ? status["lastSuccess"] as? TimeInterval : nil,
                            nextAutomatic: Self.live ? status["nextAutomatic"] as? TimeInterval : nil)
@@ -350,10 +376,21 @@ final class OverleafController {
     }
 
     func refresh() {
+        #if INSITUTEX_OVERLEAF
+        let view = editor.web
+        activity = "folders"
+        #endif
         Task {
+            #if INSITUTEX_OVERLEAF
+            defer { if editor.web === view { activity = ""; display() } }
+            #endif
             do { try accept(await request("status")) }
             catch is CancellationError { return }
             catch { problem = "Check local copy"; display() }
+            #if INSITUTEX_OVERLEAF
+            guard editor.web === view, !closed else { return }
+            await checkFolder()
+            #endif
         }
     }
 
@@ -395,7 +432,7 @@ final class OverleafController {
 
     private static func allowed(_ command: String) -> Bool {
         #if INSITUTEX_OVERLEAF
-        if command == "projects" { return true }
+        if ["projects", "reveal", "relocate", "folderReview"].contains(command) { return true }
         #else
         if command == "projects" { return false }
         #endif
@@ -431,6 +468,9 @@ final class OverleafController {
                     guard let destination = panels.destination() else { return }
                     try await open(destination)
                 #if INSITUTEX_OVERLEAF
+                case "reveal": try await revealFolder()
+                case "relocate": try await relocateFolder()
+                case "folderReview": try await reviewFolder(try await readFolder(), explicit: true)
                 case "projects":
                     let response = try await request("projects")
                     guard let projects = response["projects"] as? [Fields] else { throw ExchangeProblem("failed") }
@@ -516,7 +556,18 @@ final class OverleafController {
             if let paths = data["paths"] as? [String], let roots = data["roots"] as? [String],
                let approval = data["approval"] as? [String] {
                 var label = ""
+                #if INSITUTEX_OVERLEAF
+                var custom = false
+                var parent = OverleafFolders.parent
+                guard let root = panels.trust(paths: paths, roots: roots, named: { label = $0 },
+                                              parent: parent, customLocation: { custom = $0 }) else { return }
+                if custom {
+                    guard let selected = chooseParent(current: nil) else { return }
+                    parent = selected
+                }
+                #else
                 guard let root = panels.trust(paths: paths, roots: roots, named: { label = $0 }) else { return }
+                #endif
                 data = try await request("connect", ["url": destination, "token": token, "root": root,
                                                      "approval": approval, "trusted": true])
                 guard let pid = data["id"] as? String, data["destination"] as? String == destination else {
@@ -525,6 +576,7 @@ final class OverleafController {
                 panels.authenticated(destination)
                 #if INSITUTEX_OVERLEAF
                 if !label.contains(token) { panels.rememberName(label, id: pid) }
+                _ = try await request("folder", folderOptions(pid, parent: parent), for: pid)
                 #endif
             }
         }
@@ -560,7 +612,7 @@ final class OverleafController {
 
     private var mayCheck: Bool {
         guard Self.supportsScheduling, !closed, !leaving, editor.ready, editor.project?.linked == true, connected, automatic, !paused,
-              !review, !incoming, !needsAttention, !editor.dialog, editor.settings == nil,
+              !review, !incoming, !needsAttention, folderNotice == nil, !editor.dialog, editor.settings == nil,
               NSApp.modalWindow == nil, editor.window.attachedSheet == nil,
               !offline, !schedule.isSleeping else { return false }
         return timer.visible
@@ -776,7 +828,7 @@ final class OverleafController {
             return saved===(doc.project?.files??doc.source) && !draft();
             """, arguments: [:], in: nil, contentWorld: .page)
         if safe as? Bool != true {
-            if id != nil { throw ExchangeProblem("save") }
+            if id != nil { throw ExchangeProblem(folderNotice == nil ? "save" : "external") }
             let alert = NSAlert()
             alert.messageText = "Save your edits before switching documents"
             alert.informativeText = "Finish this edit and save a copy. Then choose Open from Overleaf again."
@@ -785,7 +837,7 @@ final class OverleafController {
         }
         if editor.project?.linked == true {
             try accept(await request("status"))
-            if connected && pending {
+            if connected && pending && folderNotice == nil {
                 guard allowSync else { throw ExchangeProblem("stale") }
                 switch panels.close(project: projectNotice) {
                 case .cancel: return false
@@ -839,3 +891,203 @@ final class OverleafController {
         }
     }
 }
+
+#if INSITUTEX_OVERLEAF
+// All folder locations stay on the native side of the bridge. This
+// controller also serves disconnected copies in Saved Overleaf Projects.
+extension OverleafController {
+    private func stopFolderWatch() {
+        folderWatch?.stop()
+        folderWatch = nil
+        folderPath = nil
+        folderCheck?.cancel()
+        folderCheck = nil
+        folderNotice = nil
+        lastReview = nil
+    }
+
+    private func folderOptions(_ project: String, parent: String) -> Fields {
+        var fields = ["parent": parent]
+        fields["name"] = panels.name(project)
+        return fields
+    }
+
+    private func chooseParent(current: String?) -> String? {
+        #if INSITUTEX_SMOKE
+        return testChooseFolder?()
+        #else
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.prompt = "Choose"
+        if let current {
+            panel.directoryURL = URL(fileURLWithPath: current).deletingLastPathComponent()
+            panel.message = "Choose the folder that will contain this project. Moving to another disk leaves the original copy in place.\n\nCurrent location\n" + current
+        } else {
+            panel.directoryURL = URL(fileURLWithPath: OverleafFolders.parent, isDirectory: true)
+            panel.message = "Choose a parent folder. In Situ TeX will create a new subfolder for this project."
+        }
+        guard panel.runModal() == .OK else { return nil }
+        return panel.url?.path
+        #endif
+    }
+
+    private func watchFolder(_ result: Fields) throws {
+        guard let path = result["folder"] as? String, path.hasPrefix("/"),
+              let changes = result["changes"] as? [String] else { throw ExchangeProblem("folder") }
+        if folderPath != path {
+            folderWatch?.stop()
+            folderPath = path
+            folderWatch = FolderWatch(path: path) { [weak self] in self?.queueFolderCheck() }
+            // Catch an edit between the first scan and watcher installation.
+            queueFolderCheck()
+        }
+        if changes.isEmpty { lastReview = nil }
+        setFolderNotice(changes.isEmpty ? nil : "Files changed · Review Folder Changes…")
+    }
+
+    private func setFolderNotice(_ message: String?) {
+        if folderNotice == message { return }
+        folderNotice = message
+        configureSchedule()
+        display()
+    }
+
+    private func readFolder() async throws -> Fields {
+        guard let id else { throw ExchangeProblem("folder") }
+        let options = folderPath == nil ? folderOptions(id, parent: OverleafFolders.parent) : [:]
+        let data = try await request("folder", options)
+        try watchFolder(data)
+        return data
+    }
+
+    // Filesystem events include our own saves. Coalesce bursts, then ask
+    // the worker to compare actual bytes. Never reopen or overwrite on a
+    // timestamp alone. A save or sync also checks the files independently.
+    private func queueFolderCheck() {
+        guard !closed, folderCheck == nil else { return }
+        let view = editor.web
+        folderCheck = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds: 850_000_000) } catch { return }
+                guard let self, !closed, view === editor.web else { return }
+                guard !busy, timer.visible, editor.ready, !editor.dialog, editor.settings == nil,
+                      editor.window.attachedSheet == nil, NSApp.modalWindow == nil else { continue }
+                folderCheck = nil
+                await checkFolder()
+                return
+            }
+        }
+    }
+
+    private func checkFolder() async {
+        let view = editor.web
+        do {
+            let files = try await readFolder()
+            guard folderNotice != nil, let digest = files["digest"] as? String, digest != lastReview else { return }
+            guard !busy, timer.visible, !editor.dialog, editor.settings == nil,
+                  editor.window.attachedSheet == nil, NSApp.modalWindow == nil else {
+                queueFolderCheck()
+                return
+            }
+            activity = "folderReview"
+            defer { if view === editor.web { activity = ""; display() } }
+            try await reviewFolder(files, explicit: false)
+        } catch {
+            guard view === editor.web, !closed, !(error is CancellationError) else { return }
+            switch (error as? ExchangeProblem)?.code {
+            case "stale", "editing", "busy": queueFolderCheck()
+            case "external": setFolderNotice("Files changed · Review Folder Changes…")
+            case "mainFile": setFolderNotice("Restore the main file · Review Folder Changes…")
+            default: setFolderNotice("Check project folder · Change Project Folder…")
+            }
+        }
+    }
+
+    private func revealFolder() async throws {
+        if folderPath == nil { _ = try await readFolder() }
+        guard let folderPath else { throw ExchangeProblem("folder") }
+        let folder = URL(fileURLWithPath: folderPath, isDirectory: true)
+        #if INSITUTEX_SMOKE
+        testReveal?(folder)
+        #else
+        NSWorkspace.shared.activateFileViewerSelecting([folder])
+        #endif
+    }
+
+    private func relocateFolder() async throws {
+        guard let id, let parent = chooseParent(current: folderPath) else { return }
+        // Permit recovery when the old folder isn't accessible. The worker
+        // rejects a move over any unreviewed files, regardless of timestamps.
+        let state = try await request("status")
+        guard let version = state["version"] as? Int else { throw ExchangeProblem("folder") }
+        var options: Fields = ["parent": parent, "version": version]
+        if folderPath == nil { options["name"] = panels.name(id) }
+        let result = try await request("relocate", options)
+        try watchFolder(result)
+        #if !INSITUTEX_SMOKE
+        try await revealFolder()
+        #endif
+    }
+
+    private func reviewFolder(_ files: Fields, explicit: Bool) async throws {
+        guard let path = files["folder"] as? String, let changes = files["changes"] as? [String],
+              let version = files["version"] as? Int, let digest = files["digest"] as? String,
+              let view = editor.web else { throw ExchangeProblem("folder") }
+        if changes.isEmpty {
+            if explicit { panels.unchangedFolder(path) }
+            return
+        }
+        guard let captured = try await view.evaluateJavaScript("window.localProject.captureFolder()") as? Fields
+        else { throw ExchangeProblem("editing") }
+        guard view === editor.web, !closed else { throw CancellationError() }
+        locked = true
+        defer {
+            if view === editor.web {
+                locked = false
+                view.evaluateJavaScript("window.localProject.releaseSync()", completionHandler: nil)
+            }
+        }
+        guard captured["version"] as? Int == version else { throw ExchangeProblem("stale") }
+        let recovery = captured["recovery"] as? Bool == true || files["draft"] as? Bool == true
+        guard explicit || !recovery else { return }
+        lastReview = digest
+        guard panels.trustFolder(changes, folder: path, recovery: recovery, automatic: automatic) else { return }
+        if recovery { try await saveRecovery(captured, outside: path) }
+        guard view === editor.web, !closed else { throw CancellationError() }
+        _ = try await request("adopt", ["digest": digest, "version": version, "trusted": true,
+                                         "discardDraft": recovery])
+        try editor.switchProject(to: editor.project)
+    }
+
+    private func saveRecovery(_ capture: Fields, outside path: String) async throws {
+        guard let project = editor.project, let tools = editor.activeTools else { throw ExchangeProblem("recovery") }
+        #if INSITUTEX_SMOKE
+        guard let file = testRecoveryURL else { throw CancellationError() }
+        #else
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = URL(fileURLWithPath: path).lastPathComponent + " — Editor copy.zip"
+        panel.allowedContentTypes = [.zip]
+        panel.message = "Keep your current editor contents in a separate ZIP before loading the files on disk."
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let file = panel.url else { throw CancellationError() }
+        #endif
+        let folder = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
+        let target = file.resolvingSymlinksInPath().standardizedFileURL.path
+        guard !target.lowercased().hasPrefix(folder.lowercased() + "/") else { throw ExchangeProblem("recovery") }
+        var message = capture
+        message["op"] = "recovery"
+        let encoded = try JSONSerialization.data(withJSONObject: message)
+        do {
+            try await Task.detached {
+                let result = try project.run(encoded, tools: tools)
+                guard let reply = try JSONSerialization.jsonObject(with: result) as? Fields,
+                      let bytes = reply["bytes"] as? String, let data = Data(base64Encoded: bytes)
+                else { throw ExchangeProblem("recovery") }
+                try data.write(to: file, options: .atomic)
+            }.value
+        } catch { throw ExchangeProblem("recovery") }
+    }
+}
+#endif

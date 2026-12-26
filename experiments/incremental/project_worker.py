@@ -9,11 +9,13 @@ import base64
 from collections import ChainMap
 from hashlib import sha256
 import json
+from io import BytesIO
 import os
 from pathlib import Path
 import select
 import shutil
 import sys
+from zipfile import ZipFile
 
 from project_inputs import render_inputs
 from project_paths import TEXT_SUFFIXES, UnsafeProject, ensure_render_paths, validate_paths
@@ -119,6 +121,27 @@ def request(store, project_id, message, *, session=None):
         return dict(_info(state), files=visible, draft=state.draft)
 
     version = message["version"]
+    if op == "recovery":
+        # The editor may have typed over an older revision. Build its rescue
+        # ZIP from that exact snapshot, without touching disk or HEAD.
+        base = store.read(project_id, version)
+        if not base.trusted:
+            raise UnsafeProject("Cannot recover an untrusted version.")
+        changes = _patch(message["changes"], allow_delete=True)
+        _additions(base, changes, message["additions"])
+        active, draft = message["active"], message["draft"]
+        files = ChainMap(changes, base.files)
+        if draft is not None:
+            if not isinstance(draft, str) or active not in files or not active.endswith((".tex", ".bib")):
+                raise ValueError("Invalid recovery draft.")
+            changes[active] = draft.encode()
+        output = BytesIO()
+        with ZipFile(output, "w") as archive:
+            for name in files:
+                data = files[name]
+                if data is not None:
+                    archive.writestr(name, data)
+        return {"bytes": _encode(output.getvalue())}
     expected = None
     if op=="render" and message.get("pairedSave") is True:
         state,expected = _paired_edit(store,state,version,message)

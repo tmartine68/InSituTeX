@@ -15,8 +15,9 @@ cells.py comments.py equations.py figures.py live.html library.css bib-fields.js
 captions.js comments.js figures.js tables.js heading-styles.js scroll-sync.js spacing.js page-text.js live.js find.js""".split()
 # These modules are launched by the native app only. The worker registers
 # its two development modes only when their separate fixtures exist.
-WORKERS = """project_store.py project_worker.py overleaf_worker.py overleaf_exchange.py
-overleaf_transport.py overleaf_sync.py overleaf_merge.py""".split()
+WORKERS = """project_store.py project_worker.py project_folders.py working_files.py
+overleaf_worker.py overleaf_exchange.py overleaf_transport.py overleaf_sync.py overleaf_merge.py""".split()
+WORKER_MODULES = {Path(name).stem for name in WORKERS}
 BRIDGES = ['desktop.js', 'managed.js']
 BINARIES = ['tagged-txp/build/browser', 'tagged-txp/build/texpresso-xetex',
             'project-txp/build/texpresso-xetex']
@@ -95,7 +96,8 @@ def verify_local_editor(app):
         if path in expected or path in bridges or path in shell:
             continue
         # Never let support files hide a second worker, Git or project data.
-        if (name.startswith(('.', 'git-', 'overleaf_', 'test_overleaf', 'project_worker.', 'project_store.'))
+        if (name.startswith(('.', 'git-', 'overleaf_', 'test_overleaf'))
+                or name.partition('.')[0] in WORKER_MODULES
                 or name in ('git', 'desktop.js', 'managed.js')
                 or (name.partition('.')[0] in ('credentials', 'token', 'password', 'secrets')
                     and path not in (runtime/'python/lib/python3.14/token.py', runtime/'python/lib/python3.14/secrets.py'))
@@ -110,6 +112,7 @@ def verify_local_editor(app):
     # Swift can encode short literals such as --overleaf inline. Check the
     # long menu identifiers and worker names, not shared panel help text.
     required = ('Open from Overleaf…', 'overleaf.projects', 'overleaf.interval.0',
+                'Overleaf Projects Folder', 'Change Project Folder…',
                 'Enable automatic sync for this project?', 'overleaf_worker.py', 'project_worker.py')
     forbidden = ('--pilot', '--simulate', '--test-overleaf', 'local.pagetex.overleaf-pilot',
                  'local.pagetex.overleaf-demo', 'local.pagetex.overleaf-tests', 'local.pagetex.overleaf.live',
@@ -131,7 +134,7 @@ def verify_local_editor(app):
         if source.is_symlink() or path.read_bytes() != source.read_bytes():
             raise ValueError('Source mismatch: ' + str(path.relative_to(app)))
     server = (editor/'live.py').read_text()
-    if any(marker in server for marker in ('overleaf_', 'project_worker', 'project_store', 'managed.js')):
+    if any(marker in server for marker in {'overleaf_', 'managed.js'} | WORKER_MODULES):
         raise ValueError('The HTTP server must not expose native workers')
     if '"--overleaf"' not in (editor/'overleaf_worker.py').read_text():
         raise ValueError('Missing the native Overleaf worker mode')

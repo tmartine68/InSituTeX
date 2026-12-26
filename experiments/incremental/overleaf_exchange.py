@@ -371,7 +371,7 @@ class Exchange:
         return remote
 
     def _capture(self):
-        state = self.store.read(self.id)
+        state = self.store.checked_for_sync(self.id)
         if not state.trusted:
             raise ExchangeError("trust", "Review this project before syncing.")
         if state.draft is not None:
@@ -496,6 +496,7 @@ class Exchange:
             scheduled = background and self.live_schedule
             if (scheduled or version is not None) and (type(version) is not int or version != state.version):
                 raise ExchangeError("stale", "The saved project changed before sync began.")
+            self.store.checked_for_sync(self.id)
             with respect_retry(self.store, data["destination"]):
                 try:
                     if scheduled:

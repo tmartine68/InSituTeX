@@ -18,6 +18,12 @@ if your agreement permits scheduled Git access. Saved edits can then go
 out automatically. Use Sync Now to review and accept incoming files.
 Local files can be edited without Git or an Overleaf account.
 
+Overleaf projects use ordinary files in Documents/Overleaf by default.
+Choose an Overleaf Projects Folder in Settings for new projects. For
+an existing project, use Overleaf > Show in Finder or Change Project
+Folder. After editing in another app, use Review Folder Changes to
+check the changes before loading them.
+
 Use only trusted documents. TeX can execute code. Keep backups and check
 the exported PDF before submitting a manuscript.
 
