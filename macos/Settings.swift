@@ -12,6 +12,7 @@ final class SettingsController: NSWindowController, NSWindowDelegate, NSTextFiel
     let projectsField = NSTextField()
     #endif
     let resetButton = NSButton(title: "Use Automatic Paths", target: nil, action: nil)
+    let automaticUpdates = NSButton(checkboxWithTitle: "Check GitHub for In Situ TeX updates daily", target: nil, action: nil)
     let checkButton = NSButton(title: "Recheck", target: nil, action: nil)
     let installButton = NSButton(title: "Install Missing Packages…", target: nil, action: nil)
     private var installer: TeXPackageInstaller?
@@ -168,6 +169,12 @@ final class SettingsController: NSWindowController, NSWindowDelegate, NSTextFiel
         scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 80).isActive = true
         add(scroll)
 
+        #if INSITUTEX_BUNDLED || INSITUTEX_SMOKE
+        automaticUpdates.state = UpdatePreferences().automatic ? .on : .off
+        automaticUpdates.toolTip = "Only check for new releases. You choose whether to download and install an update."
+        add(automaticUpdates)
+        #endif
+
         statusLabel.font = .systemFont(ofSize: 12)
         statusLabel.maximumNumberOfLines = 3
         statusLabel.lineBreakMode = .byTruncatingTail
@@ -277,6 +284,7 @@ final class SettingsController: NSWindowController, NSWindowDelegate, NSTextFiel
         fields.forEach { $0.isEnabled = !applying }
         browseButtons.forEach { $0.isEnabled = !applying }
         resetButton.isEnabled = !applying
+        automaticUpdates.isEnabled = !applying
         cancelButton.isEnabled = !applying
         installButton.isEnabled = !applying && !checking && installer?.available == true
         checkButton.isEnabled = !applying && !checking
@@ -441,6 +449,12 @@ final class SettingsController: NSWindowController, NSWindowDelegate, NSTextFiel
                 let folder = try OverleafFolders.validate(self.projectsField.stringValue)
                 #endif
                 try await self.apply(input, tools)
+                #if INSITUTEX_BUNDLED || INSITUTEX_SMOKE
+                UpdatePreferences().automatic = self.automaticUpdates.state == .on
+                #if INSITUTEX_BUNDLED
+                (NSApp.delegate as? Editor)?.updates.schedule()
+                #endif
+                #endif
                 #if INSITUTEX_OVERLEAF
                 OverleafFolders.preference = folder
                 #endif

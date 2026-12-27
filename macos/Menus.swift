@@ -21,6 +21,9 @@ extension Editor: NSMenuItemValidation {
         }
         let app = menu(editorName)
         item(app, "About \(editorName)", "", #selector(NSApplication.orderFrontStandardAboutPanel(_:)))
+        #if INSITUTEX_BUNDLED || INSITUTEX_SMOKE
+        command(app, updates.menuTitle, "checkUpdates")
+        #endif
         app.addItem(.separator())
         let preferences = app.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",")
         preferences.target = self
@@ -159,6 +162,10 @@ extension Editor: NSMenuItemValidation {
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         guard let id = item.representedObject as? String else { return true }
+        if id == "checkUpdates" {
+            item.title = updates.menuTitle
+            return updates.canCheck
+        }
         let spacing = id.hasPrefix("spacing:")
         if spacing { item.state = id == "spacing:\(lineSpacing)" ? .on : .off }
         if id == "saveTex" { item.title = project == nil ? "Save As…" : "Save a Copy…" }
@@ -175,6 +182,10 @@ extension Editor: NSMenuItemValidation {
 
     @objc private func performCommand(_ item: NSMenuItem) {
         guard let id = item.representedObject as? String, validateMenuItem(item) else { return }
+        if id == "checkUpdates" {
+            updates.check(manual: true)
+            return
+        }
         if useResponder(id) {
             NSApp.sendAction(Selector(id + ":"), to: nil, from: item)
             return

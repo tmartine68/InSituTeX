@@ -131,6 +131,34 @@ exercise the signing decisions and failure paths without using an account.
    editing, multi-file incremental updates, character mapping and PDF export.
    `source-assets.sh` creates the additional source downloads and checksums.
 
+## Checking app updates
+
+Use an annotated `vX.Y.Z` tag, an increasing integer `CFBundleVersion` and
+the existing `InSituTeX-X.Y.Z-macOS-arm64.dmg` filename. Mark the stable
+release as latest after GitHub reports a SHA-256 digest on the uploaded
+installer. No separate update feed is needed. The updater uses GitHub's
+public latest release endpoint and requires a matching Developer ID team
+on the notarized disk image and app. A private Desktop preview with the
+`InSituTeXSourceURL` override can also step up to its public version
+when the build number increases.
+
+Run the following checks from the project root. The last test takes a
+signed older app, the saved JSON for a newer release and its downloaded
+disk image. It uses disposable copies and exercises both rejection and
+successful installation.
+
+```sh
+mkdir -p .local
+xcrun swiftc -D UPDATE_FEED_TESTS macos/{UpdateFeed,UpdateFeedTests}.swift -o .local/feed-tests
+.local/feed-tests
+xcrun swiftc macos/{UpdateFeed,UpdateDownload,UpdateDownloadTests}.swift -o .local/download-tests
+.local/download-tests
+bash macos/build.sh --smoke
+".local/smoke/In Situ TeX Tests.app/Contents/MacOS/In Situ TeX" --test-updates
+xcrun swiftc -D UPDATE_INSTALLER_TESTS macos/{UpdateFeed,UpdateInstaller,UpdateInstallerTests}.swift -o .local/install-tests
+.local/install-tests "$OLD_APP" "$RELEASE_JSON" "$NEW_DMG"
+```
+
 ## Overleaf sync
 
 Version 1.8.0 introduced manual sync. Version 1.9.0 added optional

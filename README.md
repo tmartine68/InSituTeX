@@ -11,9 +11,8 @@ own window using AppKit, WebKit and a TeX engine. Editing local files needs
 no account. Overleaf projects also use ordinary files you can open in Finder.
 The app checks for changes before saving or syncing.
 
-**New in 1.9.4** — Double-click a figure or table caption to rename its
-label and update references across the open project. You can also edit
-blank table cells and captions in ACS manuscripts.
+**New in 1.9.5** — In Situ TeX can check GitHub for updates and install
+the next release when you quit. You choose when to download it.
 
 > **Use trusted files and keep a backup.** TeX can execute code. Compilation
 > runs with your local permissions. Keep the editor service on loopback and
@@ -21,20 +20,44 @@ blank table cells and captions in ACS manuscripts.
 
 ## Download for Mac
 
-[**Download In Situ TeX 1.9.4 for Apple Silicon**](https://github.com/tmartine68/InSituTeX/releases/download/v1.9.4/InSituTeX-1.9.4-macOS-arm64.dmg)
+[**Download In Situ TeX 1.9.5 for Apple Silicon**](https://github.com/tmartine68/InSituTeX/releases/download/v1.9.5/InSituTeX-1.9.5-macOS-arm64.dmg)
 · [All releases and source downloads](https://github.com/tmartine68/InSituTeX/releases)
 
 1. Use an Apple Silicon Mac with macOS 26 or later and a full
    [MacTeX installation](https://tug.org/mactex/).
-2. Open the downloaded disk image and drag **In Situ TeX** into **Applications**.
+2. If upgrading from 1.9.4 or earlier, save your work and quit the old app.
+   Open the downloaded disk image and drag **In Situ TeX** into **Applications**.
 3. Eject the image and open **In Situ TeX** from Applications. The app
    includes the editor, its Python runtime and its incremental TeX engines.
    Local editing works without Homebrew, Xcode or a copy of this repository.
    Optional Overleaf sync requires Git from Apple's Command Line Tools or Xcode.
 
-The 1.9.4 app and disk image are signed with Developer ID and notarized by
+The 1.9.5 app and disk image are signed with Developer ID and notarized by
 Apple. macOS may still ask you to confirm the first launch of a downloaded
 app. The release includes SHA-256 checksums and corresponding source.
+
+### App updates
+
+Starting with the signed Mac app in 1.9.5, In Situ TeX checks GitHub for a
+new stable release once a day while the editor is active. Choose **In Situ
+TeX → Check for Updates…** to check immediately, even for a version you
+skipped. To turn off scheduled checks, uncheck **Check GitHub for In Situ
+TeX updates daily** in **Settings** and click **Apply**.
+
+The check uses the project's public release address. It sends no
+manuscript data or Overleaf credentials. Automatic checks fail quietly
+when you're offline.
+When an update is available, you can read the release notes, choose
+**Remind Me Later**, skip that version or choose **Download Update**.
+
+The app checks the download, developer signature and Apple notarization.
+Choose **Quit and Install** or **Keep Working** to install when you next
+quit. The usual save prompts still apply. Use **Manage Update** in the
+app menu to cancel a pending installation. Reopen In Situ TeX to use the
+new version. The old app stays in
+`~/Library/Application Support/In Situ TeX/Previous Versions/`.
+If the app is on a read-only disk or a different volume from that folder,
+install the signed disk image manually.
 
 ## Try it
 

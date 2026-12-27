@@ -37,6 +37,7 @@ icon="$contents/Resources/$(plutil -extract CFBundleIconFile raw macos/Info.plis
 mkdir -p "$cache" "$contents/MacOS" "$contents/Resources"
 
 xcrun swiftc "${flags[@]}" -module-name InSituTeX -parse-as-library -module-cache-path "$cache" \
+    macos/{AppUpdates,UpdateFeed,UpdateDownload,UpdateInstaller,UpdateSmoke}.swift \
     macos/{InSituTeX,Editor,LastDocument,LocalProject,OverleafController,OverleafFolders,OverleafPanels,OverleafSchedule,OverleafTimer,OverleafSmoke,OverleafProjectsSmoke,OverleafSchedulingSmoke,Menus,Settings,Toolchain,TeXPackages,ToolchainTests,Smoke}.swift \
     -o "$contents/MacOS/$executable"
 cp macos/desktop.js "$contents/Resources/"

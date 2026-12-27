@@ -25,6 +25,7 @@ final class Editor: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
     private var preview: ProjectChannel?
     private var saver: ProjectChannel?
     lazy var overleaf = OverleafController(self)
+    lazy var updates = AppUpdates(self)
     private var starting = true
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -57,6 +58,12 @@ final class Editor: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
                 failed(error)
             }
         }
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        #if INSITUTEX_BUNDLED
+        updates.schedule()
+        #endif
     }
 
     @objc func showSettings() {
@@ -187,6 +194,9 @@ final class Editor: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
         guard webView === web else { return }
         starting = false
         ready = true
+        #if INSITUTEX_BUNDLED
+        updates.schedule()
+        #endif
         if project?.linked == true { overleaf.refresh() }
         #if INSITUTEX_SMOKE
         guard !testing else { return }
@@ -199,7 +209,9 @@ final class Editor: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
                 }
                 try await checkOverleafProjects(self)
                 #else
-                if CommandLine.arguments.contains("--test-automatic") {
+                if CommandLine.arguments.contains("--test-updates") {
+                    try await testAppUpdates(self)
+                } else if CommandLine.arguments.contains("--test-automatic") {
                     try await checkAutomatic(self)
                 } else if CommandLine.arguments.contains("--test-overleaf") {
                     try await checkOverleaf(self)
@@ -285,6 +297,9 @@ final class Editor: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
         settings?.close()
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationWillTerminate(_ notification: Notification) {
+        updates.willTerminate()
+    }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         closing || canClose() ? .terminateNow : .terminateCancel
     }

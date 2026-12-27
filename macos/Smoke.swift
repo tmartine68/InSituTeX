@@ -304,7 +304,10 @@ private func makePackageTools(_ directory: String, copying tools: ResolvedTools)
     panel.resetButton.performClick(nil)
     try await wait("reset to automatic") { !panel.checking && panel.applyButton.isEnabled }
     panel.rootField.stringValue = "discard this"
+    let originalPreference = UpdatePreferences().automatic
+    panel.automaticUpdates.performClick(nil)
     panel.cancelButton.performClick(nil)
+    guard UpdatePreferences().automatic == originalPreference else { throw failure("Cancel changed update checks") }
     guard app.settings == nil, ToolPaths.load() == ToolPaths() else { throw failure("Cancel changed the paths") }
 
     // Change the actual running service through the gear in the document.
@@ -382,8 +385,10 @@ private func makePackageTools(_ directory: String, copying tools: ResolvedTools)
     }
     print("Passed package confirmation, cancellation, provider-only install and automatic recheck with local fixtures.")
     custom.texBinField.stringValue = directory
+    custom.automaticUpdates.performClick(nil)
     custom.applyButton.performClick(nil)
     try await wait("activate custom TeX path") { app.settings == nil }
+    guard UpdatePreferences().automatic != originalPreference else { throw failure("Update preference was not applied") }
     guard ToolPaths.load().texBin == directory else { throw failure("Custom path was not saved") }
     try await wait("render under new path") {
         try await web.evaluateJavaScript("""
@@ -398,6 +403,8 @@ private func makePackageTools(_ directory: String, copying tools: ResolvedTools)
     }
     restored.resetButton.performClick(nil)
     try await wait("automatic check") { !restored.checking && restored.applyButton.isEnabled }
+    guard (restored.automaticUpdates.state == .on) != originalPreference else { throw failure("Update preference was not retained") }
+    restored.automaticUpdates.performClick(nil)
     restored.applyButton.performClick(nil)
     try await wait("restore automatic service") { app.settings == nil }
     try await wait("re-render after reset") {

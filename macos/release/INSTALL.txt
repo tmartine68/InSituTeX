@@ -4,10 +4,17 @@ In Situ TeX for Apple Silicon
 You need an Apple Silicon Mac running macOS 26 or later and a full
 installation of MacTeX. Get MacTeX from https://tug.org/mactex/.
 
-1. Drag In Situ TeX to Applications.
+1. Save your work and quit any earlier version. Drag In Situ TeX to
+   Applications.
 2. Eject this disk image.
 3. Launch In Situ TeX from Applications. Use Settings (Command-comma)
    to check the TeX tools and packages.
+
+In Situ TeX checks GitHub for a new stable release once a day while
+the app is active. Use In Situ TeX > Check for Updates to check now.
+You choose whether to download an update. It installs when you quit.
+Reopen the app to use the new version. To turn daily checks off,
+uncheck the GitHub option in Settings and click Apply.
 
 Experimental Overleaf sync also needs Git from Apple's Command
 Line Tools or Xcode and an Overleaf project with Git access. Try a copy
