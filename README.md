@@ -8,9 +8,12 @@ alongside the page. Both views edit the same ordinary `.tex` files.
 
 In Situ TeX is an experimental macOS word processor. It runs locally in its
 own window using AppKit, WebKit and a TeX engine. Editing local files needs
-no account. Version 1.9.1 saves Overleaf projects as ordinary files you
-can open in Finder or edit in another program. The app checks for changes
-before saving or syncing.
+no account. Overleaf projects also use ordinary files you can open in Finder.
+The app checks for changes before saving or syncing.
+
+**New in 1.9.4** — Double-click a figure or table caption to rename its
+label and update references across the open project. You can also edit
+blank table cells and captions in ACS manuscripts.
 
 > **Use trusted files and keep a backup.** TeX can execute code. Compilation
 > runs with your local permissions. Keep the editor service on loopback and
@@ -18,7 +21,7 @@ before saving or syncing.
 
 ## Download for Mac
 
-[**Download In Situ TeX 1.9.1 for Apple Silicon**](https://github.com/tmartine68/InSituTeX/releases/download/v1.9.1/InSituTeX-1.9.1-macOS-arm64.dmg)
+[**Download In Situ TeX 1.9.4 for Apple Silicon**](https://github.com/tmartine68/InSituTeX/releases/download/v1.9.4/InSituTeX-1.9.4-macOS-arm64.dmg)
 · [All releases and source downloads](https://github.com/tmartine68/InSituTeX/releases)
 
 1. Use an Apple Silicon Mac with macOS 26 or later and a full
@@ -29,7 +32,7 @@ before saving or syncing.
    Local editing works without Homebrew, Xcode or a copy of this repository.
    Optional Overleaf sync requires Git from Apple's Command Line Tools or Xcode.
 
-The 1.9.1 app and disk image are signed with Developer ID and notarized by
+The 1.9.4 app and disk image are signed with Developer ID and notarized by
 Apple. macOS may still ask you to confirm the first launch of a downloaded
 app. The release includes SHA-256 checksums and corresponding source.
 
@@ -56,6 +59,35 @@ folder when prompted. Chapters, bibliographies, local styles, classes
 and figures can live in subfolders. The editor preserves their relative
 paths when saving a ZIP. Use simple, literal filenames in LaTeX commands.
 
+### Figure and table labels
+
+Starting in 1.9.4, double-click a numbered figure or table caption to edit
+its text and **Label (optional)** together. Enter a unique key such as
+`fig:overview` or `tab:results`, then choose **Apply**. Use **Reference**
+in the toolbar to refer to it from the text.
+
+If the label is already in use, select **Update references** when renaming
+it to change the matching references in the open TeX files too. **⌘Z**
+undoes the entire edit. Remove references before clearing a label.
+The editor recognizes literal commands such as `\ref` and `\cref`.
+Check custom macros and files outside the open project separately.
+
+Labels can follow `\caption{…}` or sit at either end of the caption text.
+Optional short captions and surrounding comments stay in the source.
+For multiple labels or unusual placement, use **LaTeX source**.
+
+### Editing tables
+
+Double-click a typeset cell to open its LaTeX and live preview.
+Choose **Apply** to update that part of the source.
+
+You can edit captions placed above the grid by the ACS `achemso` class
+and cells containing `\AA` (Å) or `\textsuperscript{a}`.
+Double-click the middle of a blank cell to fill it in, even in a
+table without vertical rules. **View → Highlight Editable Text** shows
+the editable blank cells with dashed outlines. For generated rows or other
+cells without a verified location, edit the LaTeX source with **⌥⌘L**.
+
 ## Overleaf sync (experimental)
 
 Start with a duplicate of a trusted paper. **Git updates can move or remove
@@ -70,7 +102,7 @@ that project, an Overleaf Git token and Apple's Command Line Tools or Xcode.
    send requires approval for that project. Use **Review Changes…** to
    resolve conflicts, then sync again.
 
-**Find your files.** Open a saved project in 1.9.1 to create its folder
+**Find your files.** Open a saved project to create its folder
 under `~/Documents/Overleaf/`, including applied edits waiting to sync.
 Choose **Overleaf → Show in Finder** to see the files. Set a different
 default in **Settings → Overleaf Projects Folder** or move one project
@@ -378,6 +410,11 @@ node experiments/incremental/find.cjs
 node experiments/incremental/replace.cjs
 node experiments/incremental/zoom.cjs
 node experiments/incremental/project.cjs
+node experiments/incremental/captions.cjs
+node experiments/incremental/references.cjs
+node experiments/incremental/insert-figure.cjs
+node experiments/incremental/insert-table.cjs
+node experiments/incremental/cells.cjs
 ```
 
 The Mac interface tests simulate installations offline. For an optional

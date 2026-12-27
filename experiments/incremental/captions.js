@@ -1,6 +1,7 @@
 'use strict';
 
 const captionDialog=$('captionDialog'), captionInput=$('captionInput');
+const captionKey=$('captionKey'), updateRefs=$('captionUpdateRefs');
 let captionEdit;
 
 function captionError(message='') {
@@ -15,6 +16,30 @@ function previewCaption(layout,field) {
   const {start,end,kind}=field;
   return showObjectPreview(layout,start,end,kind==='cell'?'cells':'captions',$('captionPreview'),2);
 }
+function captionOptions() {
+  const label=captionKey.value.trim(), update=updateRefs.checked;
+  return {label,update,key:JSON.stringify([captionInput.value,label,update])};
+}
+function showCaptionKey(field) {
+  const {info,index}=field;
+  $('captionKeyControls').hidden=!info.editable;
+  if (!info.editable) return;
+  const old=info.label, label=captionKey.value.trim();
+  const uses=index.uses.get(old)??[];
+  const ambiguous=old && (index.counts.get(old)!==1 || index.unsafe.has(old));
+  const rename=old && label && label!==old;
+  $('captionRefChoice').hidden=!rename || !uses.length || !!ambiguous;
+  if ($('captionRefChoice').hidden) updateRefs.checked=false;
+  const count=uses.length, files=new Set(uses.map(use=>use.file)).size;
+  $('captionRefText').textContent='Update '+count+' reference'+(count===1?'':'s')+
+    (files>1?' in '+files+' files':'')+' to match';
+  $('captionKeyHelp').textContent=ambiguous?
+    'This label or its references are ambiguous. Use LaTeX source to change it.':
+    old && !label && count?'Remove the references before clearing this label.':
+    label?'Use Reference to insert '+(field.kind==='figure'?'Figure':'Table')+'~\\ref{'+label+'}.':
+    'Add a unique label to use this '+field.kind+' with Reference.';
+  captionKey.readOnly=!!ambiguous;
+}
 function openCaption(target) {
   const {file,source,end:limit,kind,table,row,column}=target.dataset;
   const start=Number(source), end=Number(limit);
@@ -26,20 +51,22 @@ function openCaption(target) {
       !previewCaption(pageLayout,{start,end,kind}))
     return notice('This '+title+' could not be located. Edit it in LaTeX source.');
 
-  // Keep a leading or trailing cross-reference label out of the text field.
-  // The generated number and optional short caption are never spliced.
-  const raw=doc.source.slice(start,end);
-  const prefix=cell?'':raw.match(/^\s*\\label\s*\{[^{}%]+\}\s*/)?.[0]??'';
-  const rest=raw.slice(prefix.length);
-  const suffix=cell || rest.includes('%')?'':rest.match(/\s*(?<!\\)\\label\s*\{[^{}%]+\}\s*$/)?.[0]??'';
-  const text=rest.slice(0,rest.length-suffix.length);
+  const info=cell?{start,end,a:start,b:end,label:''}:captionFields.scan(doc.source)(start,end,kind);
+  const text=doc.source.slice(info.a,info.b);
   captionInput.value=text;
-  captionEdit={revision,file,kind,start,end,table:+table,row:+row,column:+column,prefix,suffix,original:captionInput.value,
+  captionKey.value=info.label;
+  captionKey.placeholder=kind==='table'?'tab:results':'fig:overview';
+  updateRefs.checked=false;
+  captionEdit={revision,file,kind,start,end,table:+table,row:+row,column:+column,info,
+               index:info.editable?labelRefs.index(labelFiles()):null,original:captionInput.value,
                breaks:text.match(/\r\n?|\n/g)??[],newline:doc.source.match(/\r\n?|\n/)?.[0]??'\n'};
+  showCaptionKey(captionEdit);
   $('captionTitle').textContent='Edit '+title;
   $('captionLabel').textContent=cell?'Cell contents · Row '+row+', column '+column:'Caption text';
   $('captionHelp').textContent=cell?
     'You can use LaTeX math and formatting. Type \\& for an ampersand.':
+    info.starred?'This caption is unnumbered.':
+    !info.editable?'Edit the caption here. Use LaTeX source for labels with unusual placement.':
     'LaTeX handles numbering. You can use math and formatting in the caption.';
   $('captionPreview').setAttribute('aria-label','Typeset '+title);
   captionError();
@@ -49,19 +76,19 @@ function openCaption(target) {
   captionInput.setSelectionRange(0,0);
 }
 
-function prepareCaption(field,value) {
-  if (field.job?.value===value) return field.job;
-  const {start,end,prefix,suffix,breaks,newline}=field;
-  const labels=s=>s.match(/\\label\s*\{[^{}]*\}/g)??[];
+function prepareCaption(field,value,options) {
+  if (field.job?.key===options.key) return field.job;
+  const {breaks,newline}=field;
+  const labels=s=>labelRefs.mask(s).match(/\\label\b(?:\s*\{[^{}]*\})?/g)??[];
   if (JSON.stringify(labels(value))!==JSON.stringify(labels(field.original)))
-    throw Error('Keep the original labels. To change a label, use LaTeX source.');
+    throw Error(field.info.editable?'Enter the label in the Label field.':'Keep existing labels unchanged here.');
   let line=0;
-  const body=prefix+value.replace(/\n/g,()=>breaks[line++]??newline)+suffix;
-  const next=doc.source.slice(0,start)+body+doc.source.slice(end);
-  const stop=start+body.length;
+  const body=value.replace(/\n/g,()=>breaks[line++]??newline);
+  const {start,end:stop,next,updated}=captionFields.propose(field,body,options.label,options.update,labelFiles());
+  const project=doc.project && updated?{...doc.project,files:updated}:doc.project;
   // A pasted delimiter can end a cell or caption early even when the rest
   // of the document still compiles. Verify the whole splice on the new map.
-  const promise=typeset(next,field.revision+1).then(layout=>{
+  const promise=typeset(next,field.revision+1,project).then(layout=>{
     if (field.kind==='cell') {
       const cell=layout.data.pages.flatMap(p=>p.cells??[]).find(b=>
         b[6]===field.file && b[7]===field.table && b[8]===field.row && b[9]===field.column);
@@ -79,19 +106,19 @@ function prepareCaption(field,value) {
       throw Error('Could not verify the edited caption. Check the braces and enter only the caption text.');
     return {layout,start,end:stop,kind:field.kind};
   });
-  return field.job={value,next,promise};
+  return field.job={key:options.key,next,project,promise};
 }
 
 async function refreshCaption(field) {
   if (!activeCaption(field) || field.busy || field.previewing) return;
-  const value=captionInput.value;
-  const current=()=>activeCaption(field) && !field.busy && value===captionInput.value;
+  const value=captionInput.value, options=captionOptions();
+  const current=()=>activeCaption(field) && !field.busy && options.key===captionOptions().key;
   field.previewing=true;
   try {
-    if (value===field.original) {
+    if (value===field.original && options.label===field.info.label) {
       previewCaption(pageLayout,field);
     } else {
-      const job=prepareCaption(field,value);
+      const job=prepareCaption(field,value,options);
       const result=await job.promise;
       if (!current()) return;
       previewCaption(result.layout,result);
@@ -104,8 +131,9 @@ async function refreshCaption(field) {
     if (activeCaption(field) && !field.busy && !field.timer && !current()) refreshCaption(field);
   }
 }
-captionInput.oninput=()=>{
+captionInput.oninput=captionKey.oninput=updateRefs.onchange=()=>{
   const field=captionEdit;
+  showCaptionKey(field);
   clearTimeout(field.timer);
   captionError();
   $('captionStatus').textContent='Updating…';
@@ -126,26 +154,26 @@ captionDialog.onclose=()=>{
   clearTimeout(captionEdit?.timer);
   captionEdit=null;
   $('captionPreview').replaceChildren();
-  captionInput.readOnly=$('captionApply').disabled=false;
+  captionInput.readOnly=captionKey.disabled=updateRefs.disabled=$('captionApply').disabled=false;
   $('captionApply').textContent='Apply';
   $('hint').textContent=pageHint();
   focusPage();
 };
 $('captionForm').onsubmit=async e=>{
   e.preventDefault();
-  const field=captionEdit, value=captionInput.value;
+  const field=captionEdit, value=captionInput.value, options=captionOptions();
   if (!activeCaption(field) || field.busy) return;
-  if (value===field.original) return captionDialog.close();
+  if (value===field.original && options.label===field.info.label) return captionDialog.close();
   clearTimeout(field.timer);
-  field.busy=captionInput.readOnly=$('captionApply').disabled=true;
+  field.busy=captionInput.readOnly=captionKey.disabled=updateRefs.disabled=$('captionApply').disabled=true;
   $('captionApply').textContent='Typesetting…';
   captionError();
   try {
-    const job=prepareCaption(field,value);
+    const job=prepareCaption(field,value,options);
     const {layout,start}=await job.promise;
     if (!activeCaption(field)) return;
     captionDialog.close();
-    change(job.next,null,field.file,layout);
+    change(job.next,null,field.file,layout,job.project);
     // The edited float can land on a different page after TeX reflows it.
     const line=Array.from(pages.querySelectorAll(field.kind==='cell'?'.cell':'.caption')).find(el=>
       el.dataset.file===field.file && +el.dataset.source===start);
@@ -153,10 +181,10 @@ $('captionForm').onsubmit=async e=>{
   } catch(err) {
     if (!activeCaption(field)) return;
     field.job=null;
-    field.busy=captionInput.readOnly=$('captionApply').disabled=false;
+    field.busy=captionInput.readOnly=captionKey.disabled=updateRefs.disabled=$('captionApply').disabled=false;
     $('captionApply').textContent='Apply';
     $('captionStatus').textContent='Last preview';
     captionError(err.message);
-    captionInput.focus();
+    (options.label!==field.info.label?captionKey:captionInput).focus();
   }
 };

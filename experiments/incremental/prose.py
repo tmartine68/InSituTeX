@@ -7,7 +7,7 @@ import unicodedata
 
 import pymupdf
 
-from captions import scan_captions
+from captions import scan_captions, tag_table_caption
 from cells import Cell, ruled_cells, scan_cells
 from comments import comment_command, comment_frames, scan_comments, tag_comment
 from equations import units
@@ -250,6 +250,11 @@ def tag(source, name, main, records, styles=frozenset(), files=(), prefixes=(), 
                 records[i] = MarkedRange('cells',name,offset,stop,cell=field[2:])
                 cell_id = i
                 pieces.extend([before,marker(2*i,True)])
+                if field.start==field.end:
+                    # Zero natural width, but stronger than the template's
+                    # \hfil. TeX places the markers at both content edges
+                    # even in a left- or right-aligned empty cell.
+                    pieces.append(r'\hfill')
             elif cell_id is not None:
                 pieces.extend([before,marker(2*cell_id+1,True)])
                 cell_id = None
@@ -294,7 +299,10 @@ def tag(source, name, main, records, styles=frozenset(), files=(), prefixes=(), 
                 # the final space would keep its glue and shift a centered image.
                 if field.kind=='figure':
                     before += r'\ifhmode\par\fi'
-            pieces.extend([before,marker(2*i),glue,run,marker(2*i+1)])
+            if field is not None and field.kind=='table':
+                pieces.extend([before,tag_table_caption(run,marker(2*i),marker(2*i+1))])
+            else:
+                pieces.extend([before,marker(2*i),glue,run,marker(2*i+1)])
         else:
             # Use three decimal RGB components that survive xdvipdfmx rounding.
             color = (137, 100+i//800, 100+i%800)
@@ -341,8 +349,10 @@ def marked_spans(pairs, records, blanks, spans):
     for key,seq,stop,point,other in pairs:
         record = records[key]
         if record.cell and record.start==record.end:
-            if stop==seq+1 and point==other:
-                blanks[key] = point
+            x,y = point
+            right,bottom = other
+            if stop==seq+1 and y==bottom and x<=right:
+                blanks[key] = (x,y,right)
             continue
         for j in range(seq+1,stop):
             spans[j].append(key)
@@ -550,6 +560,7 @@ def page_runs(i, source, page, records, ids):
     actual = list(trace(page))
     original = list(trace(source))
     spans,blanks = defaultdict(list),{}
+    cell_pairs = ()
     if ids:
         clean_log,tag_log = source.get_bboxlog(),page.get_bboxlog()
         blocked.update(n//2 for _,n,_ in markers(clean_log,ids))
@@ -567,9 +578,9 @@ def page_runs(i, source, page, records, ids):
                     runs[key].append((i,'',frame))
         marked_spans(pairs,records,blanks,spans)
         if cells:
-            pairs = list(marked_pairs(cells,seen,blocked))
-            marked_spans(pairs,records,blanks,spans)
-            frames.update(ruled_cells(pairs,clean_log,tag_log))
+            cell_pairs = list(marked_pairs(cells,seen,blocked))
+            marked_spans(cell_pairs,records,blanks,spans)
+            frames.update(ruled_cells(cell_pairs,clean_log,tag_log))
         if figures:
             pairs = marked_pairs(figures,seen,blocked)
             for key,box in figure_boxes(pairs,clean_log,tag_log,source):
@@ -598,12 +609,41 @@ def page_runs(i, source, page, records, ids):
                     runs[key][-1] = (pg,cluster,box)
                     continue
             runs[key].append((i,chr(code),h[5]))
-    # Empty cells need coincident markers plus either four
-    # verified rules or matching text geometry across the page.
-    for key,(x,y) in blanks.items():
-        if aligned or key in frames:
-            runs[key].append((i,'',(x-4,y-8,x+4,y+2)))
-    return runs,frames,seen,blocked
+    pending = {}
+    if blanks:
+        pending = map_blank_cells(i,blanks,cell_pairs,runs,frames,aligned,original)
+    return runs,frames,seen,blocked,pending
+
+
+def map_blank_cells(i,blanks,pairs,runs,frames,aligned,original):
+    """Measure blanks from TeX, retaining pairs of IDs for local validation.
+
+    A mismatch elsewhere on the page need not disable an empty cell. In
+    that case require a clear baseline and verified ink in another cell
+    on that line. Check file, table, row and duplicates after cache reuse.
+    """
+    neighbors = defaultdict(list)
+    pending = {}
+    if not aligned:
+        for key,_,_,(_,y),_ in pairs:
+            if key not in blanks and any(b[1]<=y<=b[3] and b[0]<b[2]
+                                         for _,_,b in runs.get(key,())):
+                neighbors[y].append(key)
+    lines = {}
+    for key,(left,y,right) in blanks.items():
+        # Keep a small target when a whole column has no natural width.
+        middle = (left+right)/2
+        x,r = min(left,middle-4),max(right,middle+4)
+        if not aligned and key not in frames:
+            if y not in neighbors:
+                continue
+            if y not in lines:
+                lines[y] = [g[5] for g in original if g[5][1]<=y<=g[5][3]]
+            if any(b[0]<r and x<b[2] for b in lines[y]):
+                continue
+            pending[key] = neighbors[y]
+        runs[key].append((i,'',(x,y-8,r,y+2)))
+    return pending
 
 
 def run_hits(color, record, glyphs, cache, prior):
@@ -635,6 +675,7 @@ def map_prose(records,output,tagged_output,pages,cache=None,prior=None,stats=Non
         return
     runs = defaultdict(list)
     frames = {}
+    pending = {}
     blocked,seen = set(),set()
     ids = {key for key in records if isinstance(key,int)}
     if cache:
@@ -657,7 +698,8 @@ def map_prose(records,output,tagged_output,pages,cache=None,prior=None,stats=Non
                 stats['reusedTraces'] += 1
             if key:
                 cache.traces[identity] = result
-            local,boxes,endpoints,invalid = result
+            local,boxes,endpoints,invalid,unconfirmed = result
+            pending.update(unconfirmed)
             # Repeated expansions, duplicate endpoints and color collisions
             # anywhere in the document must still invalidate the entire run.
             blocked.update(n//2 for n in seen.intersection(endpoints))
@@ -671,6 +713,10 @@ def map_prose(records,output,tagged_output,pages,cache=None,prior=None,stats=Non
             continue
         if color in ids:
             record = records[color]
+            if color in pending and not any(
+                    k not in blocked and records[k].name==record.name and
+                    records[k].cell[:2]==record.cell[:2] for k in pending[color]):
+                continue
             page = pages[glyphs[0][0]]
             bounds = (0,0,page['width'],page['height']) if record.command else None
             page[record.kind].extend(marked_boxes(record,glyphs,frames.get(color),bounds))

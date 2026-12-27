@@ -161,9 +161,11 @@ dialog input,dialog select{width:100%;min-width:0;font:14px system-ui;color:inhe
 #styleApply{background:var(--green);color:white}
 #styleRemove{color:var(--green);margin-right:auto}
 #styleError{color:#942d1c}
-#numberControls>label,#commentPlacement{display:flex;align-items:center;gap:8px}
-#numberEquation,#commentInline{width:auto;margin:0;accent-color:var(--green)}
+#numberControls>label,#commentPlacement,#captionRefChoice{display:flex;align-items:center;gap:8px}
+#numberEquation,#commentInline,#captionUpdateRefs{width:auto;margin:0;accent-color:var(--green)}
 #labelControls{display:grid;gap:5px;margin-top:12px;overflow-wrap:anywhere}
+#captionKeyControls{display:grid;gap:7px;overflow-wrap:anywhere}
+#captionKey{font-family:ui-monospace,monospace}
 #citeDialog{width:min(540px,94vw)}
 #citeList{max-height:34vh;overflow:auto;border:1px solid var(--edge);border-radius:7px}
 #citeList label{display:flex;align-items:flex-start;padding:9px 12px;gap:10px;cursor:pointer}
@@ -448,6 +450,11 @@ body.starting > :not(#startup){display:none}
 </div>
 <label><span id="captionLabel">Caption text</span><textarea id="captionInput" rows="5" autocapitalize="off" autocorrect="off" autofocus></textarea></label>
 <small id="captionHelp"></small>
+<div id="captionKeyControls" hidden>
+<label>Label (optional)<input id="captionKey" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" aria-describedby="captionKeyHelp"></label>
+<small id="captionKeyHelp"></small>
+<label id="captionRefChoice" hidden><input type="checkbox" id="captionUpdateRefs"><span id="captionRefText"></span></label>
+</div>
 <small id="captionError" role="alert" hidden></small>
 <div class="sourceTitle"><small>⌘ Enter to confirm</small><span class="spacer"></span>
 <button type="button" id="captionCancel">Cancel</button>
@@ -528,12 +535,14 @@ body.starting > :not(#startup){display:none}
 <button id="applySource">Apply source edits</button>
 </aside>
 </main>
-<footer><span id="count"></span><span id="hint">Drag or use Shift + arrows to select. Right-click or use Edit to cut and copy.</span><span class="spacer"></span><span class="optional" id="engineName">TeXpresso · Local · Trusted files only</span><a id="releaseSource" href="https://github.com/tmartine68/InSituTeX/releases/tag/v1.9.1" target="_blank" rel="noopener noreferrer">Source (AGPLv3)</a></footer>
+<footer><span id="count"></span><span id="hint">Drag or use Shift + arrows to select. Right-click or use Edit to cut and copy.</span><span class="spacer"></span><span class="optional" id="engineName">TeXpresso · Local · Trusted files only</span><a id="releaseSource" href="https://github.com/tmartine68/InSituTeX/releases/tag/v1.9.4" target="_blank" rel="noopener noreferrer">Source (AGPLv3)</a></footer>
 <div id="notice" role="alert" hidden></div>
 <script src="/heading-styles.js"></script>
 <script src="/scroll-sync.js"></script>
 <script src="/spacing.js"></script>
 <script src="/page-text.js"></script>
+<script src="/label-refs.js"></script>
+<script src="/caption-fields.js"></script>
 <script src="/live.js"></script>
 <script src="/find.js"></script>
 <script src="/bib-fields.js"></script>

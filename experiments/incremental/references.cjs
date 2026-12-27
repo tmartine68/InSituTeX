@@ -6,7 +6,7 @@ async function exercise(browser) {
   const errors=[];
   page.on('pageerror',err=>errors.push(err.message));
   page.setDefaultTimeout(10000);
-  await page.goto('http://127.0.0.1:8768/');
+  await page.goto('http://127.0.0.1:'+(process.env.INSITUTEX_PORT||8768)+'/');
   const sample=fs.readFileSync('latex-word-prototype/sample.tex','utf8');
   const check=async text=>{
     await page.locator('dialog[open]').waitFor({state:'detached'});

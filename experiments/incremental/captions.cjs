@@ -1,4 +1,4 @@
-// Run from the repository root against In Situ TeX on port 8768.
+// Run from the repository root against live.py. Set INSITUTEX_PORT for an isolated server.
 const {chromium}=require('playwright');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
@@ -10,6 +10,7 @@ async function exercise(browser) {
   const errors=[];
   page.on('pageerror',err=>errors.push(err.message));
   const dialog=page.locator('#captionDialog'), input=page.locator('#captionInput');
+  const key=page.locator('#captionKey');
   const source=page.locator('#source');
   const ready=()=>page.waitForSelector('body[data-state=ready] #savePdf:enabled');
   const open=async files=>{
@@ -30,11 +31,20 @@ async function exercise(browser) {
     assert.equal(await input.inputValue(),body.replaceAll('\r\n','\n'));
     assert(await source.isHidden());
   };
-  const apply=async body=>{
-    await input.fill(body.replaceAll('\r\n','\n'));
+  const submit=async()=>{
     await page.click('#captionApply');
     await dialog.waitFor({state:'hidden'});
     await ready();
+  };
+  const apply=async body=>{
+    await input.fill(body.replaceAll('\r\n','\n'));
+    await submit();
+  };
+  const rejectKey=async (value,message)=>{
+    await key.fill(value);
+    await page.click('#captionApply');
+    await page.locator('#captionError',{hasText:message}).waitFor();
+    assert(await dialog.isVisible());
   };
   const download=async id=>{
     const pending=page.waitForEvent('download');
@@ -51,7 +61,7 @@ async function exercise(browser) {
     for (const [file,text] of Object.entries(files))
       assert.deepEqual(execFileSync('unzip',['-p',name,file]),Buffer.from(text));
   };
-  await page.goto('http://127.0.0.1:8768/');
+  await page.goto('http://127.0.0.1:'+(process.env.INSITUTEX_PORT||8768)+'/');
   await ready();
 
   const header='\\documentclass{article}\n% 🧪 Source offsets use UTF-16.\n\\begin{document}\n';
@@ -67,11 +77,15 @@ async function exercise(browser) {
   const image=page.locator('.page img').first();
   const original=await image.getAttribute('src');
   await edit(first,'single.tex',single,plain);
+  assert(await key.isVisible());
+  assert.equal(await key.inputValue(),'fig:one');
+  await key.fill('fig:discard');
   await input.fill('Discard this change.');
   await page.click('#captionCancel');
   await dialog.waitFor({state:'hidden'});
   assert.equal(await source.inputValue(),single);
   await edit(first,'single.tex',single,plain);
+  assert.equal(await key.inputValue(),'fig:one');
   await input.fill('\\UnknownInSituTeXCaption');
   await page.click('#captionApply');
   await page.waitForSelector('#captionError');
@@ -102,8 +116,13 @@ async function exercise(browser) {
   await first.dblclick();
   await dialog.waitFor();
   assert.equal(await input.inputValue(),plain);
+  assert.equal(await key.inputValue(),'fig:one');
+  await key.fill('fig:updated');
   await apply('Replacement text.');
-  assert.equal(await source.inputValue(),embedded.replace(plain,'Replacement text.'));
+  assert.equal(await source.inputValue(),embedded.replace('fig:one','fig:updated').replace(plain,'Replacement text.'));
+  await page.click('#undo');
+  await ready();
+  assert.equal(await source.inputValue(),embedded);
 
   const rows='\\begin{tabular}{lr}\nSample & Value \\\\ \\hline\nAlpha & 42 \\\\\nBeta & 17\n\\end{tabular}\n';
   const title='Sample readings at $T=20$.';
@@ -124,6 +143,16 @@ async function exercise(browser) {
   await edit(first,'top.tex',table,title,'table');
   await apply(updated);
   assert.deepEqual(fs.readFileSync(await download('#saveTex')),Buffer.from(table.replace(title,updated)));
+  // Individual cells reuse this dialog, but do not own the table label.
+  const cell=page.locator('.cell[data-row="1"][data-column="1"]');
+  await cell.scrollIntoViewIfNeeded();
+  const bounds=await cell.boundingBox();
+  await page.mouse.dblclick(bounds.x+bounds.width/2,bounds.y+bounds.height/2);
+  await dialog.waitFor();
+  assert.equal(await input.inputValue(),'Sample');
+  assert(await key.isHidden());
+  await page.click('#captionCancel');
+  await dialog.waitFor({state:'hidden'});
 
   // Identical captions of different kinds. Only the table's long argument changes.
   const mixed=header+'See Figure~\\ref{fig:one} and Table~\\ref{tab:bottom}.\n'+
@@ -133,6 +162,23 @@ async function exercise(browser) {
   const project={'mixed.tex':mixed,'results.tex':results};
   await open(project);
   await edit(page.locator('.caption[data-kind="table"]').first(),'results.tex',results,title,'table');
+  assert.equal(await key.inputValue(),'tab:bottom');
+  // The reference is in the other file. Neither a removal nor a rename
+  // may leave it unresolved. An explicit joint rename is one undo step.
+  await rejectKey('',/referenc/i);
+  await rejectKey('tab:different',/referenced in the text/i);
+  const updateRefs=page.locator('#captionUpdateRefs');
+  assert(!(await updateRefs.isChecked()));
+  await updateRefs.check();
+  await submit();
+  await zip({'mixed.tex':mixed.replace('tab:bottom','tab:different'),
+             'results.tex':results.replace('tab:bottom','tab:different')});
+  assert.match(await pdfText(),/Figure 1 and Table 1/);
+  await page.click('#undo');
+  await ready();
+  await zip(project);
+  await edit(page.locator('.caption[data-kind="table"]').first(),'results.tex',results,title,'table');
+  assert.equal(await key.inputValue(),'tab:bottom');
   await apply(updated);
   assert.match(await page.innerText('#status'),/Incremental/);
   await zip({...project,'results.tex':results.replace(title,updated)});
@@ -147,6 +193,41 @@ async function exercise(browser) {
   await edit(page.locator('.caption[data-kind="figure"]').first(),'mixed.tex',mixed,title);
   await page.click('#captionCancel');
   await dialog.waitFor({state:'hidden'});
+
+  // A label-only change can leave every pixel unchanged. Reopen the
+  // caption and check exact saved bytes, including its short title.
+  const freeMain=mixed.replace('See Figure~\\ref{fig:one} and Table~\\ref{tab:bottom}.','Opening words.');
+  const unlabeled=results.replace('\\label{tab:bottom}','% Keep this comment');
+  const free={'mixed.tex':freeMain,'results.tex':unlabeled};
+  const tagged=label=>unlabeled.replace('% Keep','\\label{'+label+'}% Keep');
+  const editTable=async (text,label)=>{
+    await edit(page.locator('.caption[data-kind="table"]').first(),'results.tex',text,title,'table');
+    assert.equal(await key.inputValue(),label);
+  };
+  await open(free);
+  await editTable(unlabeled,'');
+  await rejectKey('bad key',/letter|invalid|space/i);
+  await rejectKey('fig:one',/already in use|duplicate/i);
+  await key.fill('tab:first');
+  await submit();
+  await zip({...free,'results.tex':tagged('tab:first')});
+  await editTable(tagged('tab:first'),'tab:first');
+  await key.fill('tab:longer-name');
+  await submit();
+  await zip({...free,'results.tex':tagged('tab:longer-name')});
+  const at=freeMain.indexOf('words');
+  await page.locator('.hit[data-file="mixed.tex"][data-offset="'+at+'"]').click({position:{x:1,y:4}});
+  await page.click('#insertRef');
+  const choices=await page.locator('#refList option').evaluateAll(options=>options.map(o=>o.value));
+  assert.deepEqual(choices.sort(),['fig:one','tab:longer-name']);
+  await page.click('#refCancel');
+  await editTable(tagged('tab:longer-name'),'tab:longer-name');
+  await key.fill('');
+  await submit();
+  await zip(free);
+  await page.click('#undo');
+  await ready();
+  await zip({...free,'results.tex':tagged('tab:longer-name')});
 
   const body='Measured \\textbf{signal at $x^{2}$} for several independent samples.\n'+
     'The same description is repeated in a different source file on the next page.';
@@ -191,7 +272,7 @@ async function exercise(browser) {
   assert.equal(await source.inputValue(),draft);
   assert.equal(await page.inputValue('#projectFile'),'main.tex');
   assert.deepEqual(errors,[]);
-  console.log('PASS figure and table captions, cancel, error recovery, wrapped repeats, CRLF, ZIP, PDF, undo/redo and source drafts');
+  console.log('PASS figure and table captions, label add/rename/remove, reference protection, picker, cancel, error recovery, wrapped repeats, CRLF, ZIP, PDF, undo/redo and source drafts');
 }
 (async()=>{
   const browser=await chromium.launch({channel:'chrome',chromiumSandbox:true});

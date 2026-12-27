@@ -51,6 +51,30 @@ class Caption(NamedTuple):
     kind: str
 
 
+def tag_table_caption(command,first,last):
+    r"""Mark the caption where TeX actually puts it, in the probe only.
+
+    float's \restylefloat (used for tables by achemso) stores the caption
+    separately until the float is assembled. Use the same handler test as
+    caption and hyperref. Loading float alone, [H] and \restylefloat* do
+    not imply this behavior. Keep the markers out of moving arguments.
+
+    Expand the local wrapper before ending its group, then execute the
+    original command in the table's scope so a following \label still works.
+    """
+    box = r'\csname @floatcapt\endcsname'
+    return (
+        r'\begingroup'
+        r'\long\def\InSituMark#1{'+first+'#1'+last+'}'
+        r'\ifcsname @floatcapt\endcsname\ifcsname float@caption\endcsname'
+        r'\expandafter\let\expandafter\InSituHandler\csname float@caption\endcsname'
+        r'\expandafter\ifx\csname @float@c@table\endcsname\InSituHandler'
+        r'\long\def\InSituMark#1{#1\ifvbox'+box+
+        r'\global\setbox'+box+r'\vbox{'+first+r'\unvbox'+box+last+r'}\fi}'
+        r'\fi\fi\fi'
+        r'\expandafter\endgroup\InSituMark{'+command+'}')
+
+
 def caption_ranges(source,main):
     """Yield (command start, body start, body end) in Python string offsets."""
     for caption in scan_captions(source,main):
@@ -122,5 +146,9 @@ def scan_captions(source,main,styles=frozenset()):
             body = command_body(source,pos,(r'\caption',r'\caption*'))
             if body:
                 kind = next(e for e in env if e in FLOATS).rstrip('*')
+                # float can consume a trailing [continuation]. A probe
+                # inserted before that argument would change its meaning.
+                if kind=='table' and source.startswith('[',GAP.match(source,body[1]+1).end()):
+                    continue
                 pending.append(Caption(token.start(),*body,kind))
                 pos = body[1]+1

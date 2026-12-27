@@ -1216,10 +1216,8 @@ function updateNumberControls() {
   const {label}=formulaSettings(field);
   $('labelHelp').textContent=label?'Use Reference in the toolbar or type (\\ref{'+label+'})':'Use a unique label such as eq:energy to reference this equation.';
 }
-function documentCode() {
-  const files=doc.project?.files??{[doc.name]:doc.source};
-  return Object.entries(files).filter(([name])=>name.endsWith('.tex'))
-    .map(([,source])=>source.replace(/(?<!\\)%[^\r\n]*/g,'')).join('\n');
+function labelFiles() {
+  return doc.project?.files??{[doc.name]:doc.source};
 }
 function validateLabel(field,label,value) {
   if (label && !/^[A-Za-z0-9:._-]+$/.test(label))
@@ -1228,11 +1226,10 @@ function validateLabel(field,label,value) {
     throw Error('Enter the label in the Label field.');
   const old=field.display?.label??'';
   if (old===label) return;
-  const code=documentCode();
-  if (label && [...code.matchAll(/\\label\s*\{([^{}]+)\}/g)].some(m=>m[1]===label))
+  const {counts,uses,unsafe}=labelRefs.index(labelFiles());
+  if (label && counts.has(label))
     throw Error('This label is already in use. Choose another label.');
-  if (old && [...code.matchAll(/\\(?:eqref|ref|pageref|autoref|[cC]ref)\*?\s*\{([^{}]+)\}/g)]
-      .some(m=>m[1].split(',').some(name=>name.trim()===old)))
+  if (old && (uses.has(old) || unsafe.has(old)))
     throw Error('This equation is referenced in the text. Update those references before removing or renaming its label.');
 }
 function prepareFormula(field,value) {
@@ -1416,9 +1413,8 @@ $('insertRef').onclick=()=>{
   const at=bodyCaret();
   if (at==null) return;
   const labels=new Map();
-  const counts=new Map();
-  for (const [,label] of documentCode().matchAll(/\\label\s*\{([^{}]+)\}/g))
-    counts.set(label,(counts.get(label)??0)+1);
+  const {counts}=labelRefs.index(labelFiles());
+  const floats=new Map();
   for (const page of pageLayout.data.pages) {
     for (const [start,,,,,end,file] of page.equations) {
       const source=doc.project?doc.project.files[file]:doc.source;
@@ -1429,9 +1425,10 @@ $('insertRef').onclick=()=>{
     // Only use labels directly attached to a mapped numbered caption.
     for (const [start,,,,,end,file,kind] of page.captions??[]) {
       if (kind!=='figure' && kind!=='table') continue;
-      const source=doc.project?.files[file]??doc.source;
-      if (!/\\caption\s*\{$/.test(source.slice(0,start))) continue;
-      const label=source.slice(end+1).match(/^\s*\\label\s*\{([A-Za-z0-9:._-]+)\}/)?.[1];
+      const source=doc.project?doc.project.files[file]:doc.source;
+      if (!source) continue;
+      if (!floats.has(file)) floats.set(file,captionFields.scan(source));
+      const {label}=floats.get(file)(start,end,kind);
       if (label && counts.get(label)===1) labels.set(label,kind==='table'?'Table':'Figure');
     }
   }

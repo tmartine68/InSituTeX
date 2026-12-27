@@ -88,6 +88,32 @@ async function editor(savedProject) {
     }};
 }
 
+test('a caption rename previews without saving, then writes and undoes both files together',async()=>{
+  const fields=require('../experiments/incremental/caption-fields.js');
+  const refs=require('../experiments/incremental/label-refs.js');
+  const main='See Table~\\ref{t}.\r\n'+original;
+  const table=String.raw`\begin{table}\caption[Short]{Data}\label{t}\end{table}`;
+  const initial={[root]:main,[chapter]:table};
+  const {ui,project,store,change,writes,undo,redo}=await editor({
+    version:1,active:chapter,files:{...initial,[image]:'original bytes'},draft:null});
+  const start=table.indexOf('Data'),info=fields.scan(table)(start,start+4,'table');
+  const proposal=fields.propose({info,file:chapter,kind:'table',index:refs.index(initial)},
+    'New data','tab:data',true,ui.doc.project.files);
+  const expected={[root]:main.replace('{t}','{tab:data}'),
+    [chapter]:table.replace('Data','New data').replace('{t}','{tab:data}')};
+  await project.post('/render',proposal.next,ui.revision+1,null,{root,files:proposal.updated},chapter);
+  assert.equal(writes.length,0);
+  change(chapter,proposal.next,proposal.updated);
+  await project.flush();
+  assert.deepEqual(writes.map(w=>w.changes),[expected]);
+  undo();
+  await project.flush();
+  assert.deepEqual(store.files,{...initial,[image]:'original bytes'});
+  redo();
+  await project.flush();
+  assert.deepEqual(writes.map(w=>w.changes),[expected,initial,expected]);
+});
+
 test('undo and redo across discovery of a hidden chapter preserve the complete tree',async()=>{
   const {project,store,change,undo,redo,writes}=await editor();
   const baseline={...store.files};

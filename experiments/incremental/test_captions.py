@@ -1,3 +1,5 @@
+import shutil
+import subprocess
 import unittest
 
 from captions import caption_ranges, scan_captions
@@ -73,6 +75,7 @@ class CaptionRanges(unittest.TestCase):
 
     def test_incomplete_or_ambiguous(self):
         for text in (r'\caption{Outside}',r'\begin{figure}\caption{Unclosed float}',
+                     r'\begin{table}\caption{Text} [continuation]\end{table}',
                      r'\begin{figure}\caption{Unclosed body\end{figure}',
                      r'\begin{figure}\caption[Missing end{Body}\end{figure}',
                      r'\begin{figure}\caption{Wrong end}\end{table}',
@@ -94,6 +97,76 @@ class CaptionRanges(unittest.TestCase):
 
 
 class CaptionRendering(unittest.TestCase):
+    def test_restyled_table_and_ordinary_float_dispatch(self):
+        # [H] can allocate an empty caption box even on an ordinary table.
+        # Only unstarred restyling should redirect the probes into that box.
+        for style in ('', r'\restylefloat*{table}', r'\restylefloat{table}'):
+            with self.subTest(style=style):
+                main = r"""\documentclass{article}
+\usepackage{float}
+\floatstyle{plaintop}
+""" + style + r"""
+\begin{document}
+\begin{table}[H]
+\caption[Short]{Measurements}\label{tab:m}
+\begin{tabular}{lr}Name & Value\\ \end{tabular}
+\end{table}
+See Table~\ref{tab:m}.
+\end{document}"""
+                project = dict(root='main.tex',active='main.tex',files={'main.tex':main})
+                page = render_project(project,main)['pages'][0]
+                a = main.index('Measurements')
+                self.assertEqual({(b[0],*b[5:]) for b in page['captions']},
+                                 {(a,a+len('Measurements'),'main.tex','table')})
+                self.assertEqual(len(page['cells']),2)
+                self.assertIn('See Table 1.', [line[0] for line in page['search']])
+                # The caption is centered, while these cells are left aligned.
+                # With no vertical skip the font boxes can overlap in y.
+                for box in page['captions']:
+                    for cell in page['cells']:
+                        self.assertLess(box[2],cell[2])
+                        self.assertTrue(box[4]<=cell[2] or box[1]>=cell[3] or box[3]<=cell[1])
+
+    def test_acs_caption_maps_only_the_visible_long_body(self):
+        if not shutil.which('kpsewhich') or subprocess.run(
+                ['kpsewhich','achemso.cls'],stdout=subprocess.DEVNULL).returncode:
+            self.skipTest('requires the achemso class')
+        main = r"""\documentclass[journal=jctcce,layout=onecolumn]{achemso}
+\title{Results}\author{A. Author}\affiliation{Lab}\email{a@example.org}
+\begin{document}
+See Table~\ref{tab:m}.
+\input{tables/data}
+\end{document}"""
+        body = ('Measured distances for several different samples, with estimates of the '
+                r'uncertainties in \AA{} given in parentheses. % preserve'+'\r\n')
+        prefix = '% 🧪\r\n'+r'\begin{table}\centering\caption[Results]{'
+        child = prefix+body+r"""}\label{tab:m}
+\begin{tabular}{lr}Name & Length (\AA)\\ Sample\textsuperscript{a} & 12\\ \end{tabular}
+\end{table}"""
+        name = 'tables/data.tex'
+        project = dict(root='main.tex',active=name,files={'main.tex':main,name:child})
+        session = Session()
+        self.addCleanup(session.close)
+        for text in (child,child.replace('Measured','Experimentally observed')):
+            pages = render_project(project,text,session=session)['pages']
+            boxes = [b for p in pages for b in p['captions']]
+            self.assertGreaterEqual(len(boxes),2)
+            self.assertEqual({(b[0],*b[5:]) for b in boxes},
+                             {(units(prefix),units(text[:text.index(r'}\label')]),name,'table')})
+            self.assertEqual(sum(len(p['cells']) for p in pages),4)
+            self.assertEqual(pages,render_project(project,text)['pages'])
+
+    def test_repeated_restyled_table_is_ambiguous(self):
+        main = r"""\documentclass{article}
+\usepackage{float}
+\restylefloat{table}
+\begin{document}
+\input{data}\input{data}
+\end{document}"""
+        child = r'\begin{table}\caption{Same}\end{table}'
+        project = dict(root='main.tex',active='main.tex',files={'main.tex':main,'data.tex':child})
+        self.assertFalse(any(p['captions'] for p in render_project(project,main)['pages']))
+
     def test_paragraph_table_and_wrapped_caption_have_disjoint_targets(self):
         main = r"""\documentclass{article}
 \begin{document}

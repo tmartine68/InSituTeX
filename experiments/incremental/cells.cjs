@@ -1,4 +1,4 @@
-// Run from the repository root against In Situ TeX on port 8768.
+// Run from the repository root against live.py. Set INSITUTEX_PORT for an isolated server.
 const {chromium}=require('playwright');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
@@ -41,7 +41,7 @@ async function exercise(browser) {
     await page.click('#saveTex');
     return (await pending).path();
   };
-  await page.goto('http://127.0.0.1:8768/');
+  await page.goto('http://127.0.0.1:'+(process.env.INSITUTEX_PORT||8768)+'/');
   await ready();
   const preamble='\\documentclass{article}\n% 🧪 UTF-16 offsets\n';
   const begin='\\begin{document}\n', end='\\end{document}\n';
@@ -107,9 +107,9 @@ async function exercise(browser) {
     original+' & 10 \\\\[3pt]', '  '+original+'   & 20 \\\\', '\\bottomrule',
     '\\end{tabular}', '\\end{table}', ''
   ].join('\r\n');
-  const checkProject=async expected=>{
+  const checkProject=async (expected,root=main)=>{
     const zip=await save();
-    for (const [name,text] of Object.entries({'main.tex':main,'results.tex':expected}))
+    for (const [name,text] of Object.entries({'main.tex':root,'results.tex':expected}))
       assert.deepEqual(execFileSync('unzip',['-p',zip,name]),Buffer.from(text));
   };
   await open({'main.tex':main,'results.tex':child});
@@ -137,8 +137,80 @@ async function exercise(browser) {
   await page.locator('.caption[data-kind="table"]').first().dblclick();
   await dialog.waitFor();
   assert.equal(await input.inputValue(),'Sample readings.');
+  await page.keyboard.press('Escape');
+  await closed();
+
+  // achemso sets the caption above the grid in a separate box. Both the
+  // caption and individual cells must stay clickable after each reflow.
+  const acs='\\documentclass[journal=jctcce,manuscript=article,layout=onecolumn]{achemso}\n'+
+    '\\usepackage{booktabs}\n'+
+    '\\title{Measurements}\n\\author{A. Author}\n\\affiliation{Example Lab}\n\\email{a@example.org}\n'+
+    begin+'See Table~\\ref{tab:lengths}.\n\\input{results}\n'+end;
+  const caption='Bond lengths. % keep this comment\n';
+  const unit='Length (\\AA)', note='Sample\\textsuperscript{a}';
+  const data='% 🧪 Preserve offsets, spacing and the optional short caption.\n'+
+    '\\begin{table}[!ht]\n\\centering\n\\caption[Lengths]{'+caption+'}\\label{tab:lengths}\n'+
+    '\\begin{tabular}{lr}\n\\toprule\n  & '+unit+' \\\\\n\\midrule\n  '+note+'   & 1.25 \\\\\n'+
+    '\\bottomrule\n\\end{tabular}\n\\end{table}\n';
+  await open({'main.tex':acs,'results.tex':data});
+  const image=page.locator('.page:has(.caption[data-kind="table"]) img');
+  const apply=async (value,expected)=>{
+    const before=await image.getAttribute('src');
+    const preview=await snapshot();
+    await input.fill(value);
+    await page.locator('#captionStatus',{hasText:'Live'}).waitFor();
+    assert(preview!==await snapshot(),'Expected a new typeset preview before applying the edit');
+    await page.click('#captionApply');
+    await closed();
+    assert(before!==await image.getAttribute('src'),'Expected the typeset table to change');
+    await checkProject(expected,acs);
+  };
+  await page.locator('.caption[data-kind="table"]').first().dblclick();
+  await dialog.waitFor();
+  assert.equal(await input.inputValue(),caption);
+  const title=caption.replace('Bond','Measured bond'), titled=data.replace(caption,title);
+  await apply(title,titled);
+  await edit(1,2,'results.tex',titled.indexOf(unit),unit);
+  const heading='Distance (\\AA)', headed=titled.replace(unit,heading);
+  await apply(heading,headed);
+  await edit(2,1,'results.tex',headed.indexOf(note),note);
+  const marked='Sample\\textsuperscript{b}';
+  await apply(marked,headed.replace(note,marked));
+  for (const expected of [headed,titled,data]) {
+    await page.click('#undo');
+    await ready();
+    await checkProject(expected,acs);
+  }
+
+  // Aim where the empty header looks like it belongs, using its two visible
+  // neighbors. Clicking the marker itself would miss a tiny left-edge target.
+  const corner=data.indexOf('& '+unit);
+  const openCorner=async ()=>{
+    const neighbor=page.locator('.cell[data-row="1"][data-column="2"]');
+    await neighbor.scrollIntoViewIfNeeded();
+    const right=await neighbor.boundingBox();
+    const below=await page.locator('.cell[data-row="2"][data-column="1"]').boundingBox();
+    await page.mouse.dblclick(below.x+below.width/2,right.y+right.height/2);
+    await dialog.waitFor();
+    assert.match(await page.innerText('#captionLabel'),/Row 1, column 1/);
+    assert.equal(await input.inputValue(),'');
+    assert.equal(await page.inputValue('#projectFile'),'results.tex');
+  };
+  const filled=data.slice(0,corner)+'Specimen'+data.slice(corner);
+  await openCorner();
+  await apply('Specimen',filled);
+  await edit(1,1,'results.tex',corner,'Specimen');
+  await apply('',data);
+  await openCorner();
+  await page.keyboard.press('Escape');
+  await closed();
+  for (const expected of [filled,data]) {
+    await page.click('#undo');
+    await ready();
+    await checkProject(expected,acs);
+  }
   assert.deepEqual(errors,[]);
-  console.log('PASS table cells, preview, cancel, separators, duplicates, empty, multicolumn, formatting, CRLF, undo/redo and captions');
+  console.log('PASS table cells, preview, cancel, separators, duplicates, empty, multicolumn, formatting, CRLF, undo/redo, ACS captions, Å, superscripts and empty booktabs header');
 }
 (async()=>{
   const browser=await chromium.launch({channel:'chrome',chromiumSandbox:true});

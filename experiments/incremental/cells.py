@@ -35,7 +35,7 @@ TEXT_COMMANDS = set("""
     textbf textit texttt textrm textsc textsf textsl textup textnormal emph
     underline strut shortstack parbox raisebox makebox hspace vspace newline
     ref pageref eqref cref Cref cite citep citet url href TeX LaTeX
-    ensuremath num SI si qty unit
+    ensuremath num SI si qty unit AA textsuperscript
 """.split())
 
 

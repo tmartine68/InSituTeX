@@ -278,6 +278,8 @@ class Handler(BaseHTTPRequestHandler):
                  '/library.js':(HERE/'library.js','application/javascript; charset=utf-8'),
                  '/library.css':(HERE/'library.css','text/css; charset=utf-8'),
                  '/citations.js':(HERE/'citations.js','application/javascript; charset=utf-8'),
+                 '/label-refs.js':(HERE/'label-refs.js','application/javascript; charset=utf-8'),
+                 '/caption-fields.js':(HERE/'caption-fields.js','application/javascript; charset=utf-8'),
                  '/captions.js':(HERE/'captions.js','application/javascript; charset=utf-8'),
                  '/comments.js':(HERE/'comments.js','application/javascript; charset=utf-8'),
                  '/figures.js':(HERE/'figures.js','application/javascript; charset=utf-8'),

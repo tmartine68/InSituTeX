@@ -1,4 +1,4 @@
-// Run from the repository root against In Situ TeX on port 8768.
+// Run from the repository root against live.py. Set INSITUTEX_PORT for an isolated server.
 const {chromium}=require('playwright');
 const assert=require('node:assert/strict');
 const {execFileSync}=require('node:child_process');
@@ -30,7 +30,7 @@ async function exercise(browser) {
     await ready();
     assert(await button.isVisible());
   };
-  await page.goto('http://127.0.0.1:8768/');
+  await page.goto('http://127.0.0.1:'+(process.env.INSITUTEX_PORT||8768)+'/');
   await ready();
   const png=Buffer.from(await page.evaluate(()=>{
     const c=document.createElement('canvas');

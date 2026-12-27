@@ -1,5 +1,7 @@
 import unittest
+from unittest.mock import patch
 
+import prose
 from cells import Cell, scan_cells
 from checkpoint import ENGINE, Session, single_edit
 from equations import units
@@ -106,6 +108,7 @@ class CellRanges(unittest.TestCase):
                      r'\multicolumn{\count}{c}{text}',r'\multicolumn{2}{c}{text} tail',
                      r'\iffalse skip & cell\fi',r'\def\row{X & Y \\}\row',
                      r'\noalign{\vskip1pt}',r'\multirow{2}{*}{x}',r'\span x',
+                     r'\AArows{data}',r'\AA & \textsuperscript{\input{rows}}',
                      r'\customRows',r'\customRows{data}',r'\hline X \hline',
                      r'\textbf{unclosed',r'x \\[2pt',r'\X',r'$x & y$',
                      r'\multicolumn{2}{c}{\computed}'):
@@ -119,6 +122,120 @@ class CellRanges(unittest.TestCase):
 
 
 class CellRendering(unittest.TestCase):
+    def test_blank_widths_follow_the_typeset_columns_and_spans(self):
+        source = r"""\documentclass{article}
+\usepackage{booktabs}
+\begin{document}
+\begin{tabular}{lcrp{3cm}}
+\toprule
+ & & & Last\\
+\midrule
+Left entry & Middle entry & Right entry & \\
+\multicolumn{3}{c}{} & End\\
+\bottomrule
+\end{tabular}
+\end{document}"""
+        project = dict(root='main.tex',active='main.tex',files={'main.tex':source})
+        page, = render_project(project,source)['pages']
+        boxes = {tuple(b[8:]):b for b in page['cells']}
+        self.assertEqual(len(boxes),10)
+        for col in (1,2,3):
+            empty,ink = boxes[1,col],boxes[2,col]
+            self.assertEqual(empty[0],empty[5])
+            self.assertAlmostEqual(empty[1],ink[1],delta=1)
+            self.assertAlmostEqual(empty[3],ink[3],delta=1)
+            self.assertLess(empty[3],boxes[1,col+1][1])
+        self.assertAlmostEqual(boxes[2,4][3]-boxes[2,4][1],3*72/2.54,delta=1)
+        self.assertAlmostEqual(boxes[3,1][1],boxes[2,1][1],delta=1)
+        self.assertAlmostEqual(boxes[3,1][3],boxes[2,3][3],delta=1)
+
+    def test_blank_requires_verified_row_when_another_glyph_moves(self):
+        main = r"""\documentclass{article}
+\begin{document}
+\input{table}
+
+Zebra.
+\end{document}"""
+        name = 'table.tex'
+        child = '% 🧪'+'\r\n'+r"""\begin{tabular}[t]{lc}
+ % Preserve this comment
+ & Header\\
+Long sample name & Value\\
+\end{tabular}
+\begin{tabular}[t]{c}Peer\\\end{tabular}"""
+        project = dict(root='main.tex',active=name,files={'main.tex':main,name:child})
+        same = prose.same_glyph
+        def cells_with_mismatch(code):
+            with patch.object(prose,'same_glyph',lambda g,h:g[1]!=ord(code) and same(g,h)):
+                page, = render_project(project,child)['pages']
+            return {tuple(b[8:]):b for b in page['cells'] if b[7]==1}
+        cells = cells_with_mismatch('Z')
+        pos = units(child[:child.index('&')])
+        corner = cells[1,1]
+        self.assertEqual((corner[0],*corner[5:]),(pos,pos,name,1,1,1))
+        self.assertLess(corner[3],cells[1,2][1])
+        self.assertLess(corner[4],cells[2,1][2])
+        # Neither a partial match nor the other table on the same line can
+        # verify this row when its only occupied cell has moved.
+        self.assertNotIn((1,1),cells_with_mismatch('H'))
+        project['files']['main.tex'] = main.replace(r'\input{table}',r'\input{table}\newpage\input{table}')
+        self.assertFalse(any(p['cells'] for p in render_project(project,child)['pages']))
+
+    def test_empty_markers_require_adjacent_forward_endpoints_on_one_line(self):
+        records = {1:prose.MarkedRange('cells','data.tex',8,8,cell=(1,1,1))}
+        for seq,end in [(3,(40,5)),(2,(40,6)),(2,(9,5))]:
+            blanks = {}
+            prose.marked_spans([(1,1,seq,(10,5),end)],records,blanks,{})
+            self.assertFalse(blanks)
+
+    def test_no_blank_target_over_displaced_ink(self):
+        runs = {2:[(0,'X',(85,25,95,35))]}
+        pairs = [(2,4,6,(85,32),(95,32))]
+        ink = [(None,None,None,None,None,(15,25,25,35))]
+        pending = prose.map_blank_cells(0,{1:(10,32,80)},pairs,runs,{},False,ink)
+        self.assertFalse(pending)
+        self.assertNotIn(1,runs)
+
+    @unittest.skipUnless(ENGINE.is_file(),'build the checkpoint engine for this test')
+    def test_empty_cell_fill_and_clear_match_fresh_builds(self):
+        main = r"""\documentclass{article}
+\begin{document}
+First page.\clearpage
+\input{data}
+\end{document}"""
+        child = r'\begin{tabular}{lr} & Result\\ First sample & 2\\ \end{tabular}'
+        name = 'data.tex'
+        project = dict(root='main.tex',active=name,files={'main.tex':main,name:child})
+        session = Session()
+        self.addCleanup(session.close)
+        first = render_project(project,child,session=session)
+        filled = child.replace('&','Item&',1)
+        after = render_project(project,filled,session=session)
+        self.assertEqual(after['checkpoint']['passes'],1)
+        self.assertEqual(after['pages'],render_project(project,filled)['pages'])
+        restored = render_project(project,child,session=session)
+        self.assertEqual(restored['checkpoint']['passes'],1)
+        self.assertEqual(restored['pages'],first['pages'])
+
+    def test_angstrom_and_superscript_cells_keep_exact_source_ranges(self):
+        source = r"""\documentclass{article}
+\begin{document}
+% 🧪
+\begin{tabular}{lr}
+ Distance (\AA) & 1.25~\AA{} \\
+ Data\textsuperscript{\textit{a}} & 3.4\textsuperscript{b} % keep note
+ \\
+\end{tabular}
+\end{document}"""
+        self.assertEqual(contents(source,True),[
+            (1,1,1,r'Distance (\AA)'),(1,1,2,r'1.25~\AA{}'),
+            (1,2,1,r'Data\textsuperscript{\textit{a}}'),(1,2,2,r'3.4\textsuperscript{b}')])
+        project = dict(root='main.tex',active='main.tex',files={'main.tex':source})
+        page = render_project(project,source)['pages'][0]
+        self.assertCountEqual([(box[0],*box[5:]) for box in page['cells']],
+            [(units(source[:c.start]),units(source[:c.end]),'main.tex',*c[2:])
+             for c in scan_cells(source,True)])
+
     def test_targets_include_blank_math_spanning_and_wrapped_cells(self):
         source = r"""\documentclass{article}
 \begin{document}
