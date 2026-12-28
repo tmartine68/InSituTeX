@@ -1,7 +1,7 @@
 import unittest
 
 from prose import (MarkedRange, TextRun, align_page, body_files, citation_space, literals,
-                   same_glyph, tag, tagged_files, verified_hits)
+                   same_glyph, same_ligature_tail, tag, tagged_files, verified_hits)
 
 
 class ProjectProse(unittest.TestCase):
@@ -87,6 +87,24 @@ After numbered.
         self.assertFalse(same_glyph(component(50.01),component(50)))
         self.assertFalse(same_glyph(component(50.001,4),component(50,4)))
         self.assertFalse(same_glyph(component(50.001,width=1),component(50)))
+
+    def test_ligature_tail_must_share_its_verified_ink_origin(self):
+        def glyph(c,x,gid=-1,width=0,seq=1):
+            return ((0,0,0),ord(c),gid,x,1,(x,1,x+width,10),'font',(1,0),seq)
+        for head in ('f','ﬀ'):
+            clean = [glyph(head,50,125,5),glyph('i',50)]
+            probe = [glyph(head,50.011,125,5,4),glyph('i',50.011,seq=4)]
+            self.assertFalse(same_glyph(probe[1],clean[1]))
+            self.assertTrue(same_ligature_tail(probe,clean,1))
+            for bad in ([None,clean[1]], [clean[0],glyph('i',50.001)],
+                        [clean[0],glyph('i',50,seq=2)], [clean[0],glyph('i',50,width=1)],
+                        [clean[0],glyph('l',50)], [glyph(head,50,126,5),clean[1]],
+                        [glyph(head,51,125,5),glyph('i',51)]):
+                self.assertFalse(same_ligature_tail(probe,bad,1))
+        three = [glyph('f',50,123,5),glyph('f',50),glyph('i',50)]
+        self.assertTrue(same_ligature_tail(three,three,2))
+        unrelated = [glyph('x',50,123,5),glyph('i',50)]
+        self.assertFalse(same_ligature_tail(unrelated,unrelated,1))
 
     def test_citation_markers_preserve_original_boundaries(self):
         root = rb'\documentclass{article}\input{pre}\begin{document}\input{part}\end{document}'

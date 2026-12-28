@@ -13,8 +13,9 @@ own window using AppKit, WebKit and a TeX engine. Editing local files needs
 no account. Overleaf projects also use ordinary files you can open in Finder.
 The app checks for changes before saving or syncing.
 
-**New in 1.9.6** — Use the **Help** menu to report a bug, suggest a feature,
-check known issues or join a discussion.
+**New in 1.9.7** — Click and type directly in the Acknowledgement and
+Supporting Information sections of ACS papers. The editor also recognizes
+more lines containing joined letters such as “fi” and “ffi”.
 
 > **Use trusted files and keep a backup.** TeX can execute code. Compilation
 > runs with your local permissions. Keep the editor service on loopback and
@@ -22,7 +23,7 @@ check known issues or join a discussion.
 
 ## Download for Mac
 
-[**Download In Situ TeX 1.9.6 for Apple Silicon**](https://github.com/tmartine68/InSituTeX/releases/download/v1.9.6/InSituTeX-1.9.6-macOS-arm64.dmg)
+[**Download In Situ TeX 1.9.7 for Apple Silicon**](https://github.com/tmartine68/InSituTeX/releases/download/v1.9.7/InSituTeX-1.9.7-macOS-arm64.dmg)
 · [All releases and source downloads](https://github.com/tmartine68/InSituTeX/releases)
 
 1. Use an Apple Silicon Mac with macOS 26 or later and a full
@@ -34,7 +35,7 @@ check known issues or join a discussion.
    Local editing works without Homebrew, Xcode or a copy of this repository.
    Optional Overleaf sync requires Git from Apple's Command Line Tools or Xcode.
 
-The 1.9.6 app and disk image are signed with Developer ID and notarized by
+The 1.9.7 app and disk image are signed with Developer ID and notarized by
 Apple. macOS may still ask you to confirm the first launch of a downloaded
 app. The release includes SHA-256 checksums and corresponding source.
 
@@ -103,6 +104,18 @@ For an existing project, open the main `.tex` file and choose the project
 folder when prompted. Chapters, bibliographies, local styles, classes
 and figures can live in subfolders. The editor preserves their relative
 paths when saving a ZIP. Use simple, literal filenames in LaTeX commands.
+
+### Editing ACS papers
+
+In a paper using the standard `achemso` class, click in the text under
+**Acknowledgement** or **Supporting Information** to type, select or
+replace a passage. You can also click just after the last period to
+continue a paragraph. The edit stays inside the original
+`acknowledgement` or `suppinfo` environment, including in an input file.
+
+The class generates the headings, so you can edit only the text underneath.
+If a template redefines these environments, use **View → Highlight Editable
+Text** to check which passages you can edit on the page.
 
 ### Figure and table labels
 

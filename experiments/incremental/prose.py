@@ -22,6 +22,12 @@ TEXT = {'emph','textbf','textit','texttt','textrm','textsf','textnormal',
         'author','bigtitle','lead','kicker'}
 PROSE = {'document','table','tabular','abstract','thebibliography','proof','theorem','lemma','prop','cor',
          'enumerate','itemize','quotation','quote','center','description'}
+ACS_PROSE = frozenset({'acknowledgement','suppinfo'})
+ACS_CLASS = re.compile(r'(?m)^[ \t]*\\documentclass\s*(?:\[[^\[\]]*\]\s*)?\{\s*achemso\s*\}')
+ENV_DEFINITION = re.compile(
+    r'\\(?:(?:re)?newenvironment\*?|(?:New|Renew|Provide|Declare)DocumentEnvironment)'
+    r'\s*\{\s*(acknowledgement|suppinfo)\s*\}')
+BRACKETED_TEXT = re.compile(r'\[[A-Za-z0-9 .,;:!?()+/@=-]+\]')
 # These complete source tokens each print one literal character. Keep them
 # separate from arbitrary macros and never expose a stop inside their syntax.
 ESCAPES = {**{'\\'+c:c for c in '{}$%#&_'},
@@ -64,6 +70,24 @@ def style_environments(raw):
             if name in ('InSituTeX'+suffix,'PageTeX'+suffix) and leading==f'{float(size)*1.2:g}':
                 styles.add(name)
     return set()
+
+
+def prose_environments(raw, files=None):
+    """Argument-free wrappers whose first token is ordinary body text."""
+    wrappers = style_environments(raw)
+    if b'achemso' not in raw or (files and 'achemso.cls' in files):
+        return wrappers
+    preamble = re.sub(r'(?<!\\)%[^\r\n]*','',raw.decode()).partition(r'\begin{document}')[0]
+    if not ACS_CLASS.search(preamble):
+        return wrappers
+    # The stock class generates a heading, then typesets the literal body.
+    # A project-provided definition could instead consume arguments.
+    allowed = set(ACS_PROSE)
+    sources = (v for k,v in files.items() if k.endswith(('.tex','.cls','.sty'))) if files else (raw,)
+    for data in sources:
+        if b'acknowledgement' in data or b'suppinfo' in data:
+            allowed.difference_update(ENV_DEFINITION.findall(data.decode()))
+    return wrappers | allowed
 
 
 def literals(source, main, include_citations=False, styles=frozenset()):
@@ -151,7 +175,19 @@ def literal_ranges(source, main, include_citations, styles=frozenset(), *, visua
                 scope = 'field'
             else:
                 scope = 'body'
-            yield m.start()+len(t)-len(t.lstrip()),m.end()-len(t)+len(t.rstrip()),scope
+            end = m.end()-len(t)+len(t.rstrip())
+            # A literal file description such as "files in [Data Set]" is
+            # prose. Never enter brackets following a command or argument.
+            if scope=='body' and env and env[-1] in ACS_PROSE and m['plain'] and t.isascii():
+                bracket = BRACKETED_TEXT.match(source,m.end())
+                if bracket:
+                    end = option_end = bracket.end()
+                    # Keep trailing prose together. A period alone would
+                    # otherwise fail the checkpoint classifier's word test.
+                    tail = TOKEN.match(source,end)
+                    if tail and tail['plain'] and tail[0].isascii():
+                        end = option_end = end + len(tail[0].rstrip())
+            yield m.start()+len(t)-len(t.lstrip()),end,scope
         if t.strip():
             previous = '' if m['literal'] or (author and t==r'\and') or m[1] in styles or t == r'\begin{document}' or t in {
                 r'\InSituTeXEndHeading',r'\PageTeXEndHeading',r'\maketitle',
@@ -496,7 +532,7 @@ def verified_hits(record, glyphs):
 def tagged_files(root,files):
     records = {}
     tagged = files.copy()
-    styles = style_environments(files[root])
+    styles = prose_environments(files[root],files)
     main = files[root].decode()
     prefixes = graphics_paths(main)
     note = comment_command(main)
@@ -530,6 +566,31 @@ def same_glyph(g,h):
         tolerance = .005
     return (g[1:3]==h[1:3] and g[6:8]==h[6:8] and g[7]==(1,0)
             and abs(g[3]-h[3])<=tolerance and abs(g[4]-h[4])<=.1)
+
+
+def same_ligature_tail(actual, matched, i):
+    """A zero-width component follows its verified ink, even after rounding.
+
+    MuPDF can report 'ffi' as a single inked 'ﬀ' and a zero-width 'i'.
+    Require identical origins *within* each PDF, then compare the inked
+    glyph across PDFs with its usual width-dependent tolerance.
+    """
+    g,h = actual[i],matched[i]
+    if h is None or h[2]!=-1 or g[2]!=-1:
+        return False
+    for j in range(i,max(-1,i-3),-1):
+        a,b = actual[j],matched[j]
+        if (b is None or a[1:3]!=b[1:3] or a[0]!=g[0] or b[0]!=h[0]
+                or a[3:5]!=g[3:5] or b[3:5]!=h[3:5]
+                or a[6:]!=g[6:] or b[6:]!=h[6:]):
+            return False
+        if a[2]!=-1:
+            text = ''.join(chr(x[1]) for x in actual[j:i+1])
+            return (a[5][2]>a[5][0] and b[5][2]>b[5][0] and same_glyph(a,b)
+                    and unicodedata.normalize('NFKC',text) in LIGATURES)
+        if a[5][0]!=a[5][2] or b[5][0]!=b[5][2]:
+            return False
+    return False
 
 
 def align_page(actual,original):
@@ -587,14 +648,15 @@ def page_runs(i, source, page, records, ids):
                 runs[key].append((i,'',box))
     blocked.update(g[0] for g in original)
     aligned = len(original)==len(actual)
-    for g,h in zip(actual,align_page(actual,original)):
+    matched = align_page(actual,original)
+    for index,(g,h) in enumerate(zip(actual,matched)):
         color,code,seq = g[0],g[1],g[-1]
         keys = spans.get(seq,[])
         if color in records:
             keys = [*keys,color]
         if not keys and not blanks:
             continue
-        if h is None or not same_glyph(g,h):
+        if h is None or not (same_glyph(g,h) or same_ligature_tail(actual,matched,index)):
             blocked.update(keys)
             aligned = False
             continue

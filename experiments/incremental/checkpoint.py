@@ -13,7 +13,7 @@ from bibliography import auxiliary, bib_inputs, run_bibtex
 from bridge import CACHE_ROOT, ENGINES, LITERAL, format_cache
 from captions import caption_ranges
 from cells import scan_cells
-from prose import literal_ranges, literals, style_environments, tagged_files
+from prose import literal_ranges, literals, prose_environments, tagged_files
 
 BUILD = ENGINES/'project-txp'
 ENGINE = BUILD/'build/texpresso-xetex'
@@ -191,7 +191,7 @@ def single_edit(root,old,files):
         return None
     name = changes[0]
     if name.endswith('.tex'):
-        styles = style_environments(old.get(root,b''))
+        styles = prose_environments(old.get(root,b''),old)
         if prose_edit(old[name],files[name],name==root,styles):
             return 'prose'
         if caption_edit(old[name],files[name],name==root):

@@ -17,6 +17,7 @@ const missingText='The page typing tools did not load. Save your work and reopen
 // Keep the save format and the undo history as a single .tex file.
 function usesProjectEngine(source=doc.source,project=doc.project) {
   return !!project || /\\begin\s*\{(?:thebibliography|tabular\*?)\}/.test(source) ||
+    (source.includes('achemso') && /\\begin\{(?:acknowledgement|suppinfo)\}/.test(source)) ||
     ((source.includes('\\todo') || source.includes('todonotes')) &&
      /\\todo(?![a-zA-Z@])|\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\]\s*)?\{[^{}]*\btodonotes\b/.test(citationCode(source))) ||
     (source.includes('\\caption') && /\\begin\s*\{(?:figure|table)\*?\}/.test(source)) ||

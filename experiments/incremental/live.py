@@ -2,7 +2,7 @@
 
 The Mac development launcher fingerprints this file to reload the service.
 Project hits can span a complete literal escape or ligature. The diagnostic
-pass preserves ACS punctuation outside the editable citation range.
+pass preserves ACS citation punctuation and maps literal ACS back matter.
 """
 import atexit
 import base64
@@ -23,7 +23,7 @@ import time
 from checkpoint import Session
 from equations import regions
 from project import archive, unpack, render_project, search_line
-from prose import literal_ranges, style_environments
+from prose import literal_ranges, prose_environments
 from bridge import (BUILD, CACHE, Engine, MAIN, ROOT, RUNTIME, check_page_count,
                     format_cache, resolve_page, source_lookup)
 
@@ -80,7 +80,7 @@ def pages_for(raw, frames, files, directory):
     # projects. Editable title and author glyphs cannot take paragraph breaks.
     source = raw.decode()
     ranges = literal_ranges(source, main=True, include_citations=True,
-                            styles=style_environments(raw), visual=True, author=True)
+                            styles=prose_environments(raw), visual=True, author=True)
     spans = ((a,b) for a,b,scope in ranges if scope=='body')
     span = next(spans,None)
     body = bytearray(len(raw))

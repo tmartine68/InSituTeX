@@ -31,7 +31,7 @@ body:
     attributes:
       label: In Situ TeX and macOS versions
       description: Look under In Situ TeX → About In Situ TeX and Apple menu → About This Mac.
-      placeholder: In Situ TeX 1.9.6, macOS 26.1
+      placeholder: In Situ TeX 1.9.7, macOS 26.1
   - type: textarea
     id: example
     attributes:
