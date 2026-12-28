@@ -1,0 +1,26 @@
+name: Suggest a Feature
+description: Propose a new tool or a change that would make writing easier.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This suggestion will be public.** Please use invented examples and leave out unpublished work, personal details, private links and access tokens.
+
+        Want to talk through an idea first? [Start a discussion](https://github.com/tmartine68/InSituTeX/discussions).
+  - type: textarea
+    id: goal
+    attributes:
+      label: What are you trying to do?
+      description: Describe a task that takes too long or is hard to do in In Situ TeX.
+      placeholder: I need to check that every figure in a paper is cited in the text.
+    validations:
+      required: true
+  - type: textarea
+    id: change
+    attributes:
+      label: What would you like In Situ TeX to do?
+      description: A short description of the result you want is enough.
+      placeholder: Show me a list of figures with no references and let me jump to each one.
+    validations:
+      required: true

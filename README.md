@@ -1,5 +1,7 @@
 # In Situ TeX
 
+[![Mac installer downloads](https://raw.githubusercontent.com/tmartine68/InSituTeX/download-stats/mac-downloads.svg)](https://github.com/tmartine68/InSituTeX/releases)
+
 **Edit a scientific paper directly on the typeset page.** Click a word to
 revise it, double-click an equation to edit its LaTeX, or open the source
 alongside the page. Both views edit the same ordinary `.tex` files.
@@ -11,8 +13,8 @@ own window using AppKit, WebKit and a TeX engine. Editing local files needs
 no account. Overleaf projects also use ordinary files you can open in Finder.
 The app checks for changes before saving or syncing.
 
-**New in 1.9.5** — In Situ TeX can check GitHub for updates and install
-the next release when you quit. You choose when to download it.
+**New in 1.9.6** — Use the **Help** menu to report a bug, suggest a feature,
+check known issues or join a discussion.
 
 > **Use trusted files and keep a backup.** TeX can execute code. Compilation
 > runs with your local permissions. Keep the editor service on loopback and
@@ -20,7 +22,7 @@ the next release when you quit. You choose when to download it.
 
 ## Download for Mac
 
-[**Download In Situ TeX 1.9.5 for Apple Silicon**](https://github.com/tmartine68/InSituTeX/releases/download/v1.9.5/InSituTeX-1.9.5-macOS-arm64.dmg)
+[**Download In Situ TeX 1.9.6 for Apple Silicon**](https://github.com/tmartine68/InSituTeX/releases/download/v1.9.6/InSituTeX-1.9.6-macOS-arm64.dmg)
 · [All releases and source downloads](https://github.com/tmartine68/InSituTeX/releases)
 
 1. Use an Apple Silicon Mac with macOS 26 or later and a full
@@ -32,7 +34,7 @@ the next release when you quit. You choose when to download it.
    Local editing works without Homebrew, Xcode or a copy of this repository.
    Optional Overleaf sync requires Git from Apple's Command Line Tools or Xcode.
 
-The 1.9.5 app and disk image are signed with Developer ID and notarized by
+The 1.9.6 app and disk image are signed with Developer ID and notarized by
 Apple. macOS may still ask you to confirm the first launch of a downloaded
 app. The release includes SHA-256 checksums and corresponding source.
 
@@ -58,6 +60,26 @@ new version. The old app stays in
 `~/Library/Application Support/In Situ TeX/Previous Versions/`.
 If the app is on a read-only disk or a different volume from that folder,
 install the signed disk image manually.
+
+## Help and feedback
+
+Use the Mac **Help** menu or follow these links. You can read public posts
+without signing in. You need a GitHub account to post.
+
+- [Report a bug](https://github.com/tmartine68/InSituTeX/issues/new?template=bug_report.yml)
+  or [check known issues](https://github.com/tmartine68/InSituTeX/issues).
+- [Suggest a feature](https://github.com/tmartine68/InSituTeX/issues/new?template=feature_request.yml)
+  and describe what would make writing easier.
+- [Ask a question](https://github.com/tmartine68/InSituTeX/discussions/categories/q-a)
+  or [discuss an idea](https://github.com/tmartine68/InSituTeX/discussions/categories/ideas).
+
+The app opens GitHub in your browser without attaching files or diagnostics.
+**Posts are public.** Use a short, invented example. Leave out unpublished
+work, access tokens and private project links.
+
+The badge counts Mac disk image downloads across stable GitHub releases,
+including upgrades and repeat downloads. It refreshes every six hours
+and when a release is published. The app sends no usage data for this count.
 
 ## Try it
 

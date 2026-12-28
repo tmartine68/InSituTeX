@@ -34,6 +34,10 @@ check the changes before loading them.
 Use only trusted documents. TeX can execute code. Keep backups and check
 the exported PDF before submitting a manuscript.
 
+Use Help to report a bug, suggest a feature, check known issues or visit
+GitHub Discussions. Posts are public. Use a small invented example and
+leave out unpublished work, private links and passwords.
+
 In Situ TeX contributors, 2026. GNU AGPL version 3. No warranty.
 See Help > Source Code and License or visit
 https://github.com/tmartine68/InSituTeX/releases for corresponding source.

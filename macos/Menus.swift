@@ -122,16 +122,19 @@ extension Editor: NSMenuItemValidation {
         let windows = menu("Window")
         item(windows, "Minimize", "m", #selector(NSWindow.performMiniaturize(_:)))
         item(windows, "Zoom", "", #selector(NSWindow.performZoom(_:)))
-        let help = menu("Help")
+        let help = HelpMenu()
+        bar.addItem(withTitle: help.title, action: nil, keyEquivalent: "").submenu = help
+        help.addItem(.separator())
         let source = help.addItem(withTitle: "Source Code and License…", action: #selector(showSource), keyEquivalent: "")
         source.target = self
         NSApp.windowsMenu = windows
         NSApp.mainMenu = bar
+        NSApp.helpMenu = help
     }
 
     @objc private func showSource() {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
-        let base = "https://github.com/tmartine68/InSituTeX"
+        let base = HelpMenu.repository
         let localBuild = Bundle.main.object(forInfoDictionaryKey: "InSituTeXLocalBuild") as? Bool == true
         let publicSource = Bundle.main.object(forInfoDictionaryKey: "InSituTeXSourceURL") as? String == base
         let panel = NSAlert()

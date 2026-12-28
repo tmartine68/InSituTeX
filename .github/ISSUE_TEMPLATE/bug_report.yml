@@ -1,0 +1,40 @@
+name: Report a Bug
+description: Tell us what went wrong in In Situ TeX and how to reproduce it.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This report will be public.** Please leave out manuscripts, full logs, personal details, private links and access tokens. Use an invented example if you can.
+
+        You can also [check existing reports](https://github.com/tmartine68/InSituTeX/issues) or [ask a question in Discussions](https://github.com/tmartine68/InSituTeX/discussions).
+  - type: textarea
+    id: behavior
+    attributes:
+      label: What happened?
+      description: Tell us what you expected and what you saw. If an error appeared, include only the relevant line with private details removed.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce it?
+      description: Start with the built-in sample if possible. If it happened only once, tell us what you were doing just beforehand.
+      placeholder: |
+        1. Open the sample paper.
+        2. Double-click an equation.
+        3. Change x to y and click Apply.
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: In Situ TeX and macOS versions
+      description: Look under In Situ TeX → About In Situ TeX and Apple menu → About This Mac.
+      placeholder: In Situ TeX 1.9.6, macOS 26.1
+  - type: textarea
+    id: example
+    attributes:
+      label: Small LaTeX example
+      description: If the problem depends on the document, a few lines of invented text with the relevant class or packages can help.
+      render: tex

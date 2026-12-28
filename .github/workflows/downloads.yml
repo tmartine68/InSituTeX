@@ -1,0 +1,54 @@
+name: Mac installer downloads
+
+on:
+  schedule:
+    - cron: '23 */6 * * *'
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+concurrency: mac-installer-badge
+
+jobs:
+  update:
+    if: github.repository == 'tmartine68/InSituTeX'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # The download-stats branch contains just the SVG. No checkout,
+      # third-party badge service, or writes to the application branch.
+      - name: Count public stable disk images and refresh the badge
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY"
+          total=$(gh api --paginate --slurp "$api/releases?per_page=100" | jq -er '
+            [ .[][] | select(.draft == false and .prerelease == false)
+              | .assets[] | select(.state == "uploaded" and (.name | ascii_downcase | endswith(".dmg")))
+              | .download_count ] | add | select(type == "number")')
+          [[ "$total" =~ ^[0-9]+$ ]]
+          echo "Mac installer downloads: $total"
+          value_width=$((24 + 8 * ${#total}))
+          width=$((150 + value_width))
+          cat > mac-downloads.svg <<SVG
+          <svg xmlns="http://www.w3.org/2000/svg" width="$width" height="24" role="img" aria-label="Mac installer downloads: $total">
+            <title>Mac installer downloads: $total</title>
+            <rect width="$width" height="24" rx="5" fill="#147366"/>
+            <path d="M5 0H150V24H5Q0 24 0 19V5Q0 0 5 0" fill="#243947"/>
+            <g fill="#fff" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="12">
+              <text x="75" y="16">Mac installer downloads</text>
+              <text x="$((150 + value_width / 2))" y="16" font-weight="bold">$total</text>
+            </g>
+          </svg>
+          SVG
+          file="$api/contents/mac-downloads.svg"
+          old=$(gh api "$file?ref=download-stats" --jq .sha)
+          if [[ "$(git hash-object mac-downloads.svg)" != "$old" ]]; then
+            gh api --method PUT "$file" -f branch=download-stats -f sha="$old" \
+              -f message="Count $total Mac installer downloads" \
+              -f content="$(base64 < mac-downloads.svg | tr -d '\n')" --silent
+          fi
