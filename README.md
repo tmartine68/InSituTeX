@@ -13,9 +13,9 @@ own window using AppKit, WebKit and a TeX engine. Editing local files needs
 no account. Overleaf projects also use ordinary files you can open in Finder.
 The app checks for changes before saving or syncing.
 
-**New in 1.9.7** — Click and type directly in the Acknowledgement and
-Supporting Information sections of ACS papers. The editor also recognizes
-more lines containing joined letters such as “fi” and “ffi”.
+**New in 1.9.8** — You can once again click and type in paragraphs that
+lost their cursor near a page break, including headings made with
+`\paragraph`. You can also edit the first words after an aligned equation.
 
 > **Use trusted files and keep a backup.** TeX can execute code. Compilation
 > runs with your local permissions. Keep the editor service on loopback and
@@ -23,7 +23,8 @@ more lines containing joined letters such as “fi” and “ffi”.
 
 ## Download for Mac
 
-[**Download In Situ TeX 1.9.7 for Apple Silicon**](https://github.com/tmartine68/InSituTeX/releases/download/v1.9.7/InSituTeX-1.9.7-macOS-arm64.dmg)
+[**Download In Situ TeX 1.9.8 for Apple Silicon**](https://github.com/tmartine68/InSituTeX/releases/download/v1.9.8/InSituTeX-1.9.8-macOS-arm64.dmg)
+· [Latest release notes](https://github.com/tmartine68/InSituTeX/releases/latest)
 · [All releases and source downloads](https://github.com/tmartine68/InSituTeX/releases)
 
 1. Use an Apple Silicon Mac with macOS 26 or later and a full
@@ -35,7 +36,7 @@ more lines containing joined letters such as “fi” and “ffi”.
    Local editing works without Homebrew, Xcode or a copy of this repository.
    Optional Overleaf sync requires Git from Apple's Command Line Tools or Xcode.
 
-The 1.9.7 app and disk image are signed with Developer ID and notarized by
+The 1.9.8 app and disk image are signed with Developer ID and notarized by
 Apple. macOS may still ask you to confirm the first launch of a downloaded
 app. The release includes SHA-256 checksums and corresponding source.
 

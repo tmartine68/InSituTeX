@@ -10,7 +10,7 @@ import pymupdf
 from captions import scan_captions, tag_table_caption
 from cells import Cell, ruled_cells, scan_cells
 from comments import comment_command, comment_frames, scan_comments, tag_comment
-from equations import units
+from equations import ENV as DISPLAY_ENV, units
 from figures import graphics_paths, resolve_graphic, scan_figures
 from page_cache import PageKeys
 from project_inputs import UNBRACED_INPUT, input_paths, uses_natmove
@@ -47,6 +47,7 @@ CITE = re.compile(r'\\cite[tp]?\*?\s*(?:\[[^\[\]%]*\]\s*){0,2}'
                   r'\{\s*[A-Za-z0-9_:.+/-]+(?:\s*,\s*[A-Za-z0-9_:.+/-]+)*\s*\}')
 NATMOVE_PUNCT = re.compile(r'[.,;:]*')
 SHORT_HEADING = re.compile(r'\s*\[[^\[\]{}%]*\]\s*(?=\{)')
+DISPLAY_END = re.compile(r'\\end\{'+DISPLAY_ENV+r'\}')
 STYLE = re.compile(
     r'\\newenvironment\{((?:InSituTeX|PageTeX)[A-Za-z][A-Za-z0-9]{0,35})\}'
     r'\{\\par\\vspace\{\d{1,3}(?:\.5)?pt\}\\(?:rm|sf|tt)family'
@@ -189,11 +190,12 @@ def literal_ranges(source, main, include_citations, styles=frozenset(), *, visua
                         end = option_end = end + len(tail[0].rstrip())
             yield m.start()+len(t)-len(t.lstrip()),end,scope
         if t.strip():
-            previous = '' if m['literal'] or (author and t==r'\and') or m[1] in styles or t == r'\begin{document}' or t in {
+            previous = '' if m['literal'] or (author and t==r'\and') or m[1] in styles or (
+                m[1] and DISPLAY_END.fullmatch(t)) or t == r'\begin{document}' or t in {
                 r'\InSituTeXEndHeading',r'\PageTeXEndHeading',r'\maketitle',
                 r'\singlespacing',r'\onehalfspacing',r'\doublespacing',
                 r'\\',r'\newpage',r'\clearpage',r'\noindent',r'\par',r'\item',
-                r'\)',r'\]',r'\end{equation}',r'\end{equation*}',r'\end{figure}',r'\end{figure*}',
+                r'\)',r'\]',r'\end{figure}',r'\end{figure*}',
                 r'\end{table}',r'\end{table*}',
                 r'\midrule',r'\toprule',r'\bottomrule'} else t
 
@@ -345,6 +347,11 @@ def tag(source, name, main, records, styles=frozenset(), files=(), prefixes=(), 
             if color[1]>=900:
                 break
             records[color] = TextRun(name,offset,run,scope=='body')
+            # Let TeX start the paragraph (including any run-in heading)
+            # before its diagnostic marker. A special in the vertical list
+            # can change the page break and shift text on the preceding page.
+            if scope=='body':
+                before += r'\ifvmode\leavevmode\fi'
             pieces.extend([before,r'\special{color push rgb .%d .%d .%d}'%color,
                            run,r'\special{color pop}'])
         last,offset = b,offset+units(run)

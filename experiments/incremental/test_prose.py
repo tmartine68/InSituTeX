@@ -59,6 +59,15 @@ After numbered.
             glyphs = [(0,c,(0,0,2,5)) for c in text]
             self.assertFalse(verified_hits(TextRun('child.tex',12,'echo',True),glyphs))
 
+    def test_first_words_after_multiline_displays(self):
+        for env in ('align','align*','alignat','flalign*','gather','multline','displaymath'):
+            source = '\\begin{'+env+'}\nHidden\n\\end{'+env+'}\r\nFirst words $x$ after.'
+            records = {}
+            tag(source,'part.tex',False,records)
+            self.assertEqual([r.text for r in records.values()],['First words','after.'],env)
+            self.assertEqual([source[a:b] for a,b in literals(source,False)],['First words','after.'])
+        self.assertEqual(list(literals(r'\begin{custom}Hidden\end{custom}Argument',False)),[])
+
     def test_only_literal_citations(self):
         source = (r'\newcommand{\mycite}{\cite{hidden}}'+'\n'+
                   r'\nocite{all} % \cite{comment}'+'\n'+

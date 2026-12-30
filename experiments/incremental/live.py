@@ -2,7 +2,7 @@
 
 The Mac development launcher fingerprints this file to reload the service.
 Project hits can span a complete literal escape or ligature. The diagnostic
-pass preserves ACS citation punctuation and maps literal ACS back matter.
+pass starts body markers inside paragraphs to preserve page breaks.
 """
 import atexit
 import base64
