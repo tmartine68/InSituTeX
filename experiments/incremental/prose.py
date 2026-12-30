@@ -7,11 +7,14 @@ import unicodedata
 
 import pymupdf
 
+from bib_previews import bibliography_page, bibliography_regions, tag_bibliography
 from captions import scan_captions, tag_table_caption
 from cells import Cell, ruled_cells, scan_cells
 from comments import comment_command, comment_frames, scan_comments, tag_comment
+from equation_previews import REFERENCE
 from equations import ENV as DISPLAY_ENV, units
 from figures import graphics_paths, resolve_graphic, scan_figures
+from float_previews import caption_label, float_frames, tag_floats
 from page_cache import PageKeys
 from project_inputs import UNBRACED_INPUT, input_paths, uses_natmove
 
@@ -43,7 +46,9 @@ TOKEN = re.compile(r'\\(?:begin|end)\{([^{}]+)\}|' + UNBRACED_INPUT +
                    # verification of adjacent ordinary prose.
                    r'|(?P<plain>[A-Za-z0-9 .,!?;:\'"`()+*/@<>=|-]+|[^\x00-\x7f]+)|.',re.S)
 DEFINITION = re.compile(r'\\(?:(?:re)?newcommand|providecommand|(?:[egx])?def|usepackage|Declare\w+)\b')
-CITE = re.compile(r'\\cite[tp]?\*?\s*(?:\[[^\[\]%]*\]\s*){0,2}'
+# Keep in sync with citationParts in citations.js. Natbib's \citenum
+# takes a key list directly, without a star or optional notes.
+CITE = re.compile(r'\\cite(?:num\s*|[tp]?\*?\s*(?:\[[^\[\]%]*\]\s*){0,2})'
                   r'\{\s*[A-Za-z0-9_:.+/-]+(?:\s*,\s*[A-Za-z0-9_:.+/-]+)*\s*\}')
 NATMOVE_PUNCT = re.compile(r'[.,;:]*')
 SHORT_HEADING = re.compile(r'\s*\[[^\[\]{}%]*\]\s*(?=\{)')
@@ -160,7 +165,12 @@ def literal_ranges(source, main, include_citations, styles=frozenset(), *, visua
                 groups.pop()
         elif DEFINITION.match(t) or t.startswith(r'\verb'):
             skip = True
-        elif (include_citations and t.rstrip('*') in (r'\cite',r'\citet',r'\citep')
+        elif (visual and include_citations and t.startswith('\\') and t.endswith(('ref','ref*'))
+              and not skip and all(groups) and all(e in prose for e in env)):
+            reference = REFERENCE.match(source,m.start())
+            if reference:
+                yield m.start(),reference.end(),'reference'
+        elif (include_citations and t.startswith(r'\cite')
               and not skip and all(groups) and all(e in prose for e in env)):
             cite = CITE.match(source,m.start())
             if cite:
@@ -216,6 +226,7 @@ class MarkedRange(NamedTuple):
     cell: tuple[int,int,int] | None = None
     command: tuple[int,int] | None = None
     punctuation: str = ''
+    label: str | None = None
 
 
 def marker(number, positioned=False):
@@ -239,13 +250,14 @@ def citation_space(before):
 
 
 def tag(source, name, main, records, styles=frozenset(), files=(), prefixes=(), note=r'\todo',
-        natmove=False):
+        natmove=False, previews=True):
     pieces = []
     last = offset = 0
     # The checkpoint classifier calls literals() separately. Only the
     # visual map also includes escapes and punctuation- or number-only runs.
     ranges = [(a,b,scope,None) for a,b,scope in literal_ranges(
-        source,main,include_citations=True,styles=styles,visual=True,author=len(files)==1)]
+        source,main,include_citations=True,styles=styles,visual=True,author=len(files)==1)
+        if previews or scope!='reference']
     # Mark the complete caption command *inside* its float. Its output can
     # move to a different page, and includes a generated prefix like Figure 2.
     # Only the body inside the braces belongs in the editor.
@@ -313,6 +325,10 @@ def tag(source, name, main, records, styles=frozenset(), files=(), prefixes=(), 
             pieces.extend([before,r'\leavevmode\hbox{\setbox0=\hbox{',run,
                            r'}\raise\ht0\hbox{',marker(2*i,True),
                            r'}\copy0\lower\dp0\hbox{',marker(2*i+1,True),'}}'])
+        elif scope=='reference':
+            label = REFERENCE.fullmatch(run)[1]
+            records[i] = MarkedRange('references',name,offset,offset+units(run),label)
+            pieces.extend([before,r'\ifvmode\leavevmode\fi',marker(2*i),run,marker(2*i+1)])
         elif run.startswith('\\') and run not in ESCAPES:
             glue = ''
             if field is None:
@@ -321,9 +337,13 @@ def tag(source, name, main, records, styles=frozenset(), files=(), prefixes=(), 
                 # changes line and page breaks in the diagnostic copy.
                 end = offset+units(run)
                 punctuation = ''
-                if natmove and re.match(r'\\cite\s*\{',run):
+                # In superscript mode natbib's \citenum still removes
+                # preceding glue, but it never moves the next punctuation.
+                move = natmove and re.match(r'\\cite\s*\{',run)
+                if move or run.startswith(r'\citenum'):
                     split = citation_space(before)
                     before,glue = before[:split],before[split:]
+                if move:
                     punctuation = NATMOVE_PUNCT.match(source,b)[0]
                     if punctuation:
                         punctuation_at = b
@@ -332,7 +352,8 @@ def tag(source, name, main, records, styles=frozenset(), files=(), prefixes=(), 
                 records[i] = MarkedRange('citations',name,offset,end,punctuation=punctuation)
             else:
                 start = offset+units(source[a:field.start])
-                records[i] = MarkedRange('captions',name,start,offset+units(run)-1,field.kind)
+                records[i] = MarkedRange('captions',name,start,offset+units(run)-1,field.kind,
+                                         label=caption_label(source,field) if previews else None)
                 # End the image paragraph as \caption would. A special after
                 # the final space would keep its glue and shift a centered image.
                 if field.kind=='figure':
@@ -421,6 +442,9 @@ def figure_boxes(pairs, clean, tagged, page):
 
 def marked_boxes(record, glyphs, frame=None, bounds=None):
     """One target per cell, separate lines for objects that can wrap in prose."""
+    if record.kind=='references' and any(c=='?' for _,c,_ in glyphs):
+        # Never claim an unresolved TeX placeholder as an equation link.
+        return
     if record.punctuation:
         # Only the command is a citation target. natmove can put the
         # delimiter before the number, leave it after, or elide a period.
@@ -536,7 +560,7 @@ def verified_hits(record, glyphs):
     return hits if j==len(run) else []
 
 
-def tagged_files(root,files):
+def tagged_files(root,files,previews=True):
     records = {}
     tagged = files.copy()
     styles = prose_environments(files[root],files)
@@ -545,12 +569,23 @@ def tagged_files(root,files):
     note = comment_command(main)
     natmove = uses_natmove(files)
     for name,source in body_files(root,files):
-        tagged[name] = tag(source,name,name==root,records,styles,files,prefixes,note,natmove).encode()
+        tagged[name] = tag(source,name,name==root,records,styles,files,prefixes,note,natmove,previews).encode()
+    if previews:
+        objects = [r for k,r in records.items() if isinstance(k,int)]
+        if any(r.kind=='citations' for r in objects):
+            tagged[root] = tag_bibliography(tagged[root])
+        requested = {r.detail for r in objects if r.kind=='references'}
+        if requested and any(r.label in requested for r in objects):
+            tagged[root] = tag_floats(tagged[root])
     return tagged,records
 
 
-def compile_tags(folder,root,files):
-    tagged,records = tagged_files(root,files)
+class PreviewProbeError(RuntimeError):
+    """An optional diagnostic may be incompatible with the document class."""
+
+
+def compile_tags(folder,root,files,previews=True):
+    tagged,records = tagged_files(root,files,previews)
     for name,data in tagged.items():
         if files[name]!=data:
             (folder/name).write_bytes(data)
@@ -561,6 +596,9 @@ def compile_tags(folder,root,files):
                           stdout=subprocess.DEVNULL,stderr=subprocess.STDOUT)
     if not proc.returncode:
         return records
+    if previews and any(isinstance(k,int) and r.kind in ('citations','references')
+                        for k,r in records.items()):
+        raise PreviewProbeError
 
 
 def same_glyph(g,h):
@@ -628,16 +666,19 @@ def page_runs(i, source, page, records, ids):
     actual = list(trace(page))
     original = list(trace(source))
     spans,blanks = defaultdict(list),{}
+    float_text = {}
     cell_pairs = ()
     if ids:
         clean_log,tag_log = source.get_bboxlog(),page.get_bboxlog()
         blocked.update(n//2 for _,n,_ in markers(clean_log,ids))
         objects,cells,figures = [],[],[]
-        for endpoint in markers(tag_log,ids):
+        endpoints = list(markers(tag_log,ids))
+        for endpoint in endpoints:
             record = records[endpoint[1]//2]
             layer = figures if record.kind=='figures' else cells if record.cell else objects
             layer.append(endpoint)
         pairs = list(marked_pairs(objects,seen,blocked))
+        captions = [pair for pair in pairs if records[pair[0]].kind=='captions']
         comments = [pair for pair in pairs if records[pair[0]].command]
         if comments:
             for key,frame,empty in comment_frames(comments,clean_log,tag_log):
@@ -649,10 +690,18 @@ def page_runs(i, source, page, records, ids):
             cell_pairs = list(marked_pairs(cells,seen,blocked))
             marked_spans(cell_pairs,records,blanks,spans)
             frames.update(ruled_cells(cell_pairs,clean_log,tag_log))
+        panels = {}
         if figures:
-            pairs = marked_pairs(figures,seen,blocked)
-            for key,box in figure_boxes(pairs,clean_log,tag_log,source):
+            pairs = list(marked_pairs(figures,seen,blocked))
+            verified = dict(figure_boxes(pairs,clean_log,tag_log,source))
+            panels = {start:(stop,verified.get(key)) for key,start,stop,_,_ in pairs}
+            for key,box in verified.items():
                 runs[key].append((i,'',box))
+        if captions:
+            for key,box,text in float_frames(captions,clean_log,tag_log,source.rect,
+                                             {seq for seq,_,_ in endpoints},panels):
+                frames[key] = box
+                float_text.update(dict.fromkeys(text,key))
     blocked.update(g[0] for g in original)
     aligned = len(original)==len(actual)
     matched = align_page(actual,original)
@@ -661,9 +710,15 @@ def page_runs(i, source, page, records, ids):
         keys = spans.get(seq,[])
         if color in records:
             keys = [*keys,color]
-        if not keys and not blanks:
+        if not keys and not blanks and seq not in float_text:
             continue
         if h is None or not (same_glyph(g,h) or same_ligature_tail(actual,matched,index)):
+            # Rotated plot labels can verify exactly for a read-only
+            # preview even though they are never editable as prose.
+            if seq in float_text and (h is None or g[1:8]!=h[1:8]):
+                frames.pop(float_text[seq],None)
+            if not keys and not blanks:
+                continue
             blocked.update(keys)
             aligned = False
             continue
@@ -681,7 +736,8 @@ def page_runs(i, source, page, records, ids):
     pending = {}
     if blanks:
         pending = map_blank_cells(i,blanks,cell_pairs,runs,frames,aligned,original)
-    return runs,frames,seen,blocked,pending
+    entries = bibliography_page(page,actual,matched,tag_log) if ids else []
+    return runs,frames,seen,blocked,pending,entries
 
 
 def map_blank_cells(i,blanks,pairs,runs,frames,aligned,original):
@@ -757,6 +813,7 @@ def map_prose(records,output,tagged_output,pages,cache=None,prior=None,stats=Non
             return
         keys = PageKeys(tagged) if cache else None
         compatible = [r for r in prior if cache.schema==r.schema] if cache else []
+        bib_pages = []
         for i,page in enumerate(tagged):
             key = keys.key(page) if keys and cache.keys[i] else None
             identity = (i,cache.keys[i],key) if key else None
@@ -767,7 +824,8 @@ def map_prose(records,output,tagged_output,pages,cache=None,prior=None,stats=Non
                 stats['reusedTraces'] += 1
             if key:
                 cache.traces[identity] = result
-            local,boxes,endpoints,invalid,unconfirmed = result
+            local,boxes,endpoints,invalid,unconfirmed,entries = result
+            bib_pages.append(entries)
             pending.update(unconfirmed)
             # Repeated expansions, duplicate endpoints and color collisions
             # anywhere in the document must still invalidate the entire run.
@@ -777,6 +835,12 @@ def map_prose(records,output,tagged_output,pages,cache=None,prior=None,stats=Non
             frames.update(boxes)
             for color,glyphs in local.items():
                 runs[color].extend(glyphs)
+        # Keep one destination per key, independent of citation order,
+        # compressed ranges and which source file the reader is editing.
+        for key,regions in bibliography_regions(clean,tagged,bib_pages).items():
+            for i,*box in regions:
+                pages[i]['bibliography'].append([key,*(round(x,2) for x in box)])
+    floats = {}
     for color,glyphs in runs.items():
         if color in blocked:
             continue
@@ -789,6 +853,9 @@ def map_prose(records,output,tagged_output,pages,cache=None,prior=None,stats=Non
             page = pages[glyphs[0][0]]
             bounds = (0,0,page['width'],page['height']) if record.command else None
             page[record.kind].extend(marked_boxes(record,glyphs,frames.get(color),bounds))
+            if record.label and color in frames:
+                floats[record.label] = (record.detail,[[glyphs[0][0],*frames[color]]])
         else:
             for i,hit in run_hits(color,records[color],glyphs,cache,prior[0] if prior else None):
                 pages[i]['hits'].append(hit)
+    return floats

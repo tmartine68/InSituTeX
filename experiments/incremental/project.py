@@ -20,12 +20,13 @@ import pymupdf
 
 from bibliography import auxiliary, job_name, prepare, tex_pass
 from bridge import MAIN, check_page_count
+from equation_previews import resolve_references
 from equations import regions
 from checkpoint import Restart, supports
 from page_cache import PageKeys, Revision
 from project_inputs import dependencies
 from project_paths import TEXT_SUFFIXES, ensure_render_paths, validate_paths
-from prose import compile_tags, map_prose
+from prose import PreviewProbeError, compile_tags, map_prose
 
 
 def unpack(project, source):
@@ -139,7 +140,8 @@ def page_text(page,search):
     return geometry
 
 
-TARGETS = ('hits','equations','citations','captions','cells','figures','comments','search')
+TARGETS = ('hits','equations','references','citations','bibliography',
+           'captions','cells','figures','comments','search')
 
 
 def page_png(pix):
@@ -240,12 +242,15 @@ def collect(folder,diagnostic,root,files,previous,records,sync,session=None,stat
             page['equations'].extend([*box,name] for box in boxes
                 if box[2]>page['height']*.08 and box[4]<page['height']*.92)
     try:
-        map_prose(records,output,diagnostic/output.name,pages,cache,prior,stats)
+        floats = map_prose(records,output,diagnostic/output.name,pages,cache,prior,stats)
+        resolve_references(pages,files,floats)
     except (subprocess.TimeoutExpired, OSError, ValueError, RuntimeError):
         # A failed diagnostic pass must never replace the clean pages.
         for page in pages:
             page['hits'].clear()
+            page['references'].clear()
             page['citations'].clear()
+            page['bibliography'].clear()
             page['captions'].clear()
             page['cells'].clear()
             page['figures'].clear()
@@ -387,7 +392,15 @@ def stock(root,files,previous,pdf,session=None):
         if pdf:
             return output.read_bytes()
         try:
-            records = tags_job.result()
+            try:
+                records = tags_job.result()
+            except PreviewProbeError:
+                # A class may redefine the bibliography or output routine.
+                # Keep ordinary editing and the citation picker available.
+                # Never read the failed diagnostic's incomplete auxiliary files.
+                diagnostic = Path(tmp)/'without-previews'
+                shutil.copytree(folder,diagnostic,ignore=shutil.ignore_patterns('*.xdv','*.log','*.synctex.gz'))
+                records = compile_tags(diagnostic,root,files,previews=False)
         except (subprocess.TimeoutExpired, OSError, ValueError, RuntimeError):
             records = None
         sync = folder/(job_name(root)+'.synctex.gz')

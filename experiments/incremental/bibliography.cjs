@@ -59,7 +59,7 @@ An opening sentence.
     for (const [n,data] of Object.entries(expected))
       assert.equal(execFileSync('unzip',['-p',source,n],{encoding:'utf8'}),data);
   };
-  await page.goto('http://127.0.0.1:8768/');
+  await page.goto('http://127.0.0.1:'+(process.env.INSITUTEX_PORT||8768)+'/');
   await ready();
   const sample=await page.inputValue('#source');
   await hit(sample.indexOf('above'));

@@ -13,9 +13,9 @@ own window using AppKit, WebKit and a TeX engine. Editing local files needs
 no account. Overleaf projects also use ordinary files you can open in Finder.
 The app checks for changes before saving or syncing.
 
-**New in 1.9.8** — You can once again click and type in paragraphs that
-lost their cursor near a page break, including headings made with
-`\paragraph`. You can also edit the first words after an aligned equation.
+**New in 1.9.11** — Hover over a citation to read its bibliography entry,
+or over an equation, figure, or table reference to see the typeset result.
+The preview uses the printed page and keeps your place in the manuscript.
 
 > **Use trusted files and keep a backup.** TeX can execute code. Compilation
 > runs with your local permissions. Keep the editor service on loopback and
@@ -23,7 +23,7 @@ lost their cursor near a page break, including headings made with
 
 ## Download for Mac
 
-[**Download In Situ TeX 1.9.8 for Apple Silicon**](https://github.com/tmartine68/InSituTeX/releases/download/v1.9.8/InSituTeX-1.9.8-macOS-arm64.dmg)
+[**Download In Situ TeX 1.9.11 for Apple Silicon**](https://github.com/tmartine68/InSituTeX/releases/download/v1.9.11/InSituTeX-1.9.11-macOS-arm64.dmg)
 · [Latest release notes](https://github.com/tmartine68/InSituTeX/releases/latest)
 · [All releases and source downloads](https://github.com/tmartine68/InSituTeX/releases)
 
@@ -36,7 +36,7 @@ lost their cursor near a page break, including headings made with
    Local editing works without Homebrew, Xcode or a copy of this repository.
    Optional Overleaf sync requires Git from Apple's Command Line Tools or Xcode.
 
-The 1.9.8 app and disk image are signed with Developer ID and notarized by
+The 1.9.11 app and disk image are signed with Developer ID and notarized by
 Apple. macOS may still ask you to confirm the first launch of a downloaded
 app. The release includes SHA-256 checksums and corresponding source.
 
@@ -91,6 +91,12 @@ and when a release is published. The app sends no usage data for this count.
    view to locate it in the other.
 3. Double-click the numbered equation to see its source and a live preview.
    Use **Insert** for equations, figures, tables, cross-references and citations.
+   Hover over a citation to read the typeset bibliography entries, or over
+   an equation reference to see the numbered display. Hover over the word
+   or number in **Figure 1** or **Table 1** to see the typeset figure or
+   table with its caption. Move the pointer into the popup to scroll a long
+   table or list. Press **Esc** to dismiss it. Previews
+   appear only when the editor can match the reference to the printed page.
 4. Choose **Edit → Styles** to format a title, heading or paragraph.
    **Edit → Reference Library** edits existing BibTeX entries.
 5. Select a phrase and click **Comment**. Double-click the typeset note to

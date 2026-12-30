@@ -44,6 +44,7 @@ class Eligibility(unittest.TestCase):
     def test_citation_splices(self):
         for old,new in [(b'Text.',rb'Text \cite{a,b}.'),
                         (b'New words.',rb'New \citet{a} words.'),
+                        (rb'Ref.~\citenum{a}.',rb'Ref.~\citenum{other}.'),
                         (b'Text.',rb'Text~\cite{a}.'),
                         (rb'\citep*[see][p.~2]{a}',rb'\citep*[see][p.~2]{b,a}')]:
             self.assertTrue(citation_edit(old,new,False))
@@ -51,6 +52,8 @@ class Eligibility(unittest.TestCase):
         for old,new in [(rb'% \cite{a}',rb'% \cite{b}'),
                         (rb'\cite{a}',rb'\cite{\macro}'),
                         (rb'\cite{a}',rb'\citep{b}'),
+                        (rb'\citenum{a}',rb'\cite{b}'),
+                        (rb'\citenum{a}',rb'\citenum{\macro}'),
                         (rb'\cite{a} \cite{a}',rb'\cite{b} \cite{b}'),
                         (b'Text.',rb'Text \cite[\input{more}]{a}.'),
                         (rb'\custom{\cite{a}}',rb'\custom{\cite{b}}')]:

@@ -2,7 +2,7 @@
 
 The Mac development launcher fingerprints this file to reload the service.
 Project hits can span a complete literal escape or ligature. The diagnostic
-pass starts body markers inside paragraphs to preserve page breaks.
+pass also maps rendered bibliography entries, equations and float references.
 """
 import atexit
 import base64
@@ -179,7 +179,7 @@ class Live(Engine):
             self.close()
         # Resolve references against TeX's generated auxiliary file before
         # publishing the revision. Skip the extra pass for ordinary prose.
-        references = re.search(r'\\(?:(?:eq)?ref|(?:no)?cite[tp]?)\b',source)
+        references = re.search(r'\\(?:(?:eq)?ref|(?:no)?cite[tp]?|citenum)\b',source)
         if not self.proc:
             self.start()
             if references:
@@ -278,6 +278,7 @@ class Handler(BaseHTTPRequestHandler):
                  '/library.js':(HERE/'library.js','application/javascript; charset=utf-8'),
                  '/library.css':(HERE/'library.css','text/css; charset=utf-8'),
                  '/citations.js':(HERE/'citations.js','application/javascript; charset=utf-8'),
+                 '/hover-preview.js':(HERE/'hover-preview.js','application/javascript; charset=utf-8'),
                  '/label-refs.js':(HERE/'label-refs.js','application/javascript; charset=utf-8'),
                  '/caption-fields.js':(HERE/'caption-fields.js','application/javascript; charset=utf-8'),
                  '/captions.js':(HERE/'captions.js','application/javascript; charset=utf-8'),

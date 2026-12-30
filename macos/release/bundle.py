@@ -11,7 +11,8 @@ import signing
 
 ROOT = Path(__file__).resolve().parents[2]
 EDITOR = """live.py bridge.py checkpoint.py project.py project_paths.py project_inputs.py page_cache.py prose.py bibliography.py captions.py
-cells.py comments.py equations.py figures.py live.html library.css bib-fields.js library.js citations.js
+cells.py comments.py equations.py equation_previews.py bib_previews.py figures.py float_previews.py live.html library.css
+bib-fields.js library.js citations.js hover-preview.js
 label-refs.js caption-fields.js captions.js comments.js figures.js tables.js heading-styles.js scroll-sync.js spacing.js page-text.js live.js find.js""".split()
 # These modules are launched by the native app only. The worker registers
 # its two development modes only when their separate fixtures exist.

@@ -17,6 +17,8 @@ const missingText='The page typing tools did not load. Save your work and reopen
 // Keep the save format and the undo history as a single .tex file.
 function usesProjectEngine(source=doc.source,project=doc.project) {
   return !!project || /\\begin\s*\{(?:thebibliography|tabular\*?)\}/.test(source) ||
+    (source.includes('\\label') && /\\(?:eqref|(?:auto|[cC])?ref\*?)\s*\{/.test(source) &&
+     /\\begin\{(?:equation|align|alignat|flalign|gather|multline)\*?\}/.test(source)) ||
     (source.includes('achemso') && /\\begin\{(?:acknowledgement|suppinfo)\}/.test(source)) ||
     ((source.includes('\\todo') || source.includes('todonotes')) &&
      /\\todo(?![a-zA-Z@])|\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\]\s*)?\{[^{}]*\btodonotes\b/.test(citationCode(source))) ||
@@ -71,6 +73,7 @@ function controls() {
   window.pageTeXDesktop?.update();
 }
 function status(state,text) {
+  window.referencePreview?.dismiss();
   if (state==='busy') window.documentFind?.dismiss();
   if (document.body.dataset.state!==state) document.body.dataset.state=state;
   $('status').title='';
@@ -185,7 +188,9 @@ async function typeset(source,r,project=doc.project) {
       p.hits=old.hits;
       p.search=old.search;
       p.equations=old.equations;
+      p.references=old.references;
       p.citations=old.citations;
+      p.bibliography=old.bibliography;
       p.captions=old.captions;
       p.cells=old.cells;
       p.figures=old.figures;
@@ -335,15 +340,22 @@ function draw(data,images,placeDefaultCaret,revealCaret) {
       images[i].draggable=false;
       page.append(images[i]);
     }
+    page.referenceWords=null;
     const objects=document.createDocumentFragment();
-    for (const kind of ['equation','citation','caption','cell','figure','comment']) {
+    for (const kind of ['equation','reference','citation','caption','cell','figure','comment']) {
       for (const [offset,x,y,right,bottom,end,file,detail,row,column] of p[kind+'s']??[]) {
         const el=document.createElement('span');
         el.className=kind;
         el.dataset.source=offset;
         el.dataset.end=end;
         if (file) el.dataset.file=file;
-        if (kind==='comment') {
+        if (kind==='reference') {
+          el.previewRegions=row;
+          el.dataset.kind=column;
+          el.setAttribute('aria-label','Preview '+column+' '+detail);
+        } else if (kind==='citation') {
+          el.setAttribute('aria-label','Hover to preview references. Double-click to edit citation.');
+        } else if (kind==='comment') {
           Object.assign(el.dataset,{commandStart:detail,commandEnd:row});
           el.title='Double-click to edit or delete comment';
         } else if (kind==='cell') {
@@ -356,6 +368,7 @@ function draw(data,images,placeDefaultCaret,revealCaret) {
             'Double-click to edit '+(detail?detail+' caption':kind);
         }
         place(el,p,x,y,right-x,bottom-y);
+        if (kind==='reference') window.referencePreview?.linkWord(page,el,p,x,y,right,bottom);
         objects.append(el);
       }
     }
@@ -701,7 +714,7 @@ function pageClickPosition(e) {
   const rect=target.getBoundingClientRect();
   const x=(e.clientX-rect.left)*p.width/rect.width;
   const y=(e.clientY-rect.top)*p.height/rect.height;
-  const objects=[p.equations,p.citations,p.captions,p.cells,p.figures,p.comments];
+  const objects=[p.equations,p.references,p.citations,p.captions,p.cells,p.figures,p.comments];
   // Allow a narrow strip above and below the glyph boxes. Never choose
   // between competing rows or jump across a separately editable object.
   function near(g) {
@@ -782,7 +795,8 @@ canvas.addEventListener('pointerdown',e=>{
   if (!point) {
     doc.cursor=null;
     paint();
-    if (e.target.matches('.equation,.citation,.caption,.cell,.figure,.comment')) $('hint').textContent=e.target.title;
+    if (e.target.matches('.citation,.reference')) $('hint').textContent=e.target.getAttribute('aria-label');
+    else if (e.target.matches('.equation,.caption,.cell,.figure,.comment')) $('hint').textContent=e.target.title;
     else if (paper) $('hint').textContent='No insertion point here. Use “Show editable text” or edit in LaTeX source.';
     return;
   }
@@ -1157,20 +1171,22 @@ function showObjectPreview(layout,start,end,kind,container,padding=0) {
   return showPageCrops(layout,container,page=>page[kind]?.filter(
     b=>b[0]===start && b[5]===end && (!b[6] || b[6]===doc.name))??[],padding);
 }
+function pageCrop(layout,i,boxes,padding) {
+  const image=layout.images[i],page=layout.data.pages[i];
+  const sx=image.naturalWidth/page.width, sy=image.naturalHeight/page.height;
+  const left=Math.floor((Math.min(...boxes.map(b=>b[1]))-padding)*sx);
+  const top=Math.floor((Math.min(...boxes.map(b=>b[2]))-padding)*sy);
+  const crop=document.createElement('canvas');
+  crop.width=Math.ceil((Math.max(...boxes.map(b=>b[3]))+padding)*sx)-left;
+  crop.height=Math.ceil((Math.max(...boxes.map(b=>b[4]))+padding)*sy)-top;
+  crop.getContext('2d').drawImage(image,-left,-top);
+  return crop;
+}
 function showPageCrops(layout,container,boxesForPage,padding=0) {
   const crops=[];
   layout.data.pages.forEach((page,i)=>{
     const boxes=boxesForPage(page);
-    if (!boxes.length) return;
-    const image=layout.images[i];
-    const sx=image.naturalWidth/page.width, sy=image.naturalHeight/page.height;
-    const left=Math.floor((Math.min(...boxes.map(b=>b[1]))-padding)*sx);
-    const top=Math.floor((Math.min(...boxes.map(b=>b[2]))-padding)*sy);
-    const crop=document.createElement('canvas');
-    crop.width=Math.ceil((Math.max(...boxes.map(b=>b[3]))+padding)*sx)-left;
-    crop.height=Math.ceil((Math.max(...boxes.map(b=>b[4]))+padding)*sy)-top;
-    crop.getContext('2d').drawImage(image,-left,-top);
-    crops.push(crop);
+    if (boxes.length) crops.push(pageCrop(layout,i,boxes,padding));
   });
   if (!crops.length) return false;
   container.replaceChildren(...crops);
@@ -1682,7 +1698,7 @@ function sourceBoxes(a,b) {
   // Some regions have a verified range only for the entire object. Prefer
   // exact letters when a cell also provides character-level mapping.
   pageLayout.data.pages.forEach((p,i)=>{
-    for (const kind of ['equations','citations','captions','cells','figures','comments']) {
+    for (const kind of ['equations','references','citations','captions','cells','figures','comments']) {
       for (const [start,x,y,right,bottom,end,file] of p[kind]??[]) {
         if ((file??doc.name)!==doc.name || start>=b || end<=a || start===end) continue;
         if (kind==='cells') {
@@ -2125,6 +2141,7 @@ function revealPagePosition() {
   canvas.scrollTop+=(top+bottom-canvas.clientHeight)/2-canvas.getBoundingClientRect().top;
 }
 function setZoom(value) {
+  window.referencePreview?.dismiss();
   // A step from Page Width can land between the standard percentages.
   zoomPicker.querySelector('[data-step]')?.remove();
   const presets=Array.from(zoomPicker.options);
@@ -2232,7 +2249,7 @@ function styleProse(line) {
   const text=line.replace(/^\s*\\noindent\b/,'')
     .replace(/\\[%&#_{}$]/g,'x')
     .replace(/\\\([^$%]*?\\\)|\$[^$%]+\$/g,'x')
-    .replace(/\\(?:cite[tp]?|(?:eq|page|auto)?ref|[cC]ref)\*?(?:\[[^\[\]%]*\]){0,2}\s*\{[^{}%]+\}/g,'x')
+    .replace(/\\(?:(?:cite[tp]?|(?:eq|page|auto)?ref|[cC]ref)\*?(?:\[[^\[\]%]*\]){0,2}|citenum)\s*\{[^{}%]+\}/g,'x')
     .replace(/\\(?:emph|text(?:bf|it|tt|rm|sf|normal))\{[^\\{}%$]*\}/g,'x');
   return !/[\\{}$%#&^_]/.test(text);
 }

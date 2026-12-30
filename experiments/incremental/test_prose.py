@@ -81,6 +81,18 @@ After numbered.
             MarkedRange('citations','child.tex',source.index(r'\citet')+1,len(source)+1)])
         self.assertFalse(any(source[a:b].startswith('\\') for a,b in literals(source,False)))
 
+    def test_citenum_takes_only_literal_keys(self):
+        source = (r'\citenumber{extra} \citenum*{star} \citenum[see]{note} '
+                  r'\citenum{\macro} % \citenum{hidden}'+'\n'+
+                  r'Ref.~\citenum {one, two}, followed by text.')
+        records = {}
+        tagged = tag(source,'part.tex',False,records,natmove=True)
+        command = r'\citenum {one, two}'
+        at = source.index(command)
+        self.assertEqual([v for v in records.values() if isinstance(v,MarkedRange)],
+                         [MarkedRange('citations','part.tex',at,at+len(command))])
+        self.assertIn('~'+command+r'\special',tagged)
+
     def test_generated_hyphen_and_ligature(self):
         glyphs = [(0,c,(0,0,2,5)) for c in 'of-']
         glyphs += [(0,c,(0,10,2,15)) for c in 'ﬁce']

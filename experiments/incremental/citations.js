@@ -18,6 +18,11 @@ function libraryEntries(name,source) {
 function citationCode(source) {
   return source.replace(/(?<!\\)%[^\r\n]*/g,m=>' '.repeat(m.length));
 }
+function citationParts(original) {
+  const parts=/^(\\cite(?:num\s*|[tp]?\*?\s*(?:\[[^\[\]%]*\]\s*){0,2})\{\s*)([A-Za-z0-9_:.+/-]+(?:\s*,\s*[A-Za-z0-9_:.+/-]+)*)(\s*\})$/.exec(original);
+  if (parts) return {prefix:parts[1],keys:parts[2].split(/\s*,\s*/),
+                     separators:parts[2].match(/\s*,\s*/g)??[],suffix:parts[3]};
+}
 const citeDialog=$('citeDialog');
 let citation;
 function citeError(message='') {
@@ -85,10 +90,9 @@ function openCitation(target=null) {
     if (file!==doc.name || !(+source>=0 && +end>+source && +end<=doc.source.length))
       return notice('No verified citation range. Use LaTeX source.');
     const original=doc.source.slice(+source,+end);
-    const parts=/^(\\cite[tp]?\*?\s*(?:\[[^\[\]%]*\]\s*){0,2}\{\s*)([A-Za-z0-9_:.+/-]+(?:\s*,\s*[A-Za-z0-9_:.+/-]+)*)(\s*\})$/.exec(original);
+    const parts=citationParts(original);
     if (!parts) return notice('Edit this citation in LaTeX source.');
-    edit={start:+source,end:+end,prefix:parts[1],keys:parts[2].split(/\s*,\s*/),
-          separators:parts[2].match(/\s*,\s*/g)??[],suffix:parts[3]};
+    edit={start:+source,end:+end,...parts};
   } else if (!doc.cursor || selection || !doc.name.endsWith('.tex'))
     return notice('Click in the typeset text to place the citation.');
   const files=doc.project?.files??{[doc.name]:doc.source};

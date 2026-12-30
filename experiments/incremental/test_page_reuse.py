@@ -157,7 +157,7 @@ class PageReuse(unittest.TestCase):
 """,
             FIRST: r"""Opening words.
 \newpage
-See the value $x+1$ in \cite{one}.
+See the value $x+1$ in \cite{one} and Eq.~\ref{value}.
 \todo[inline]{Check units.}
 \begin{table}[ht]
 \caption{Values}
@@ -171,17 +171,23 @@ Sand & Sky \\
 \caption{The plot}
 \end{figure}
 """,
-            LAST: 'Closing words.',
+            LAST: r"""Closing words.
+\begin{equation}
+y=x+1\label{value}
+\end{equation}
+""",
             'images/plot.png': base64.b64encode(pix.tobytes('png')).decode(),
             'refs.bib': '@book{one,author={Smith},title={Data},publisher={Test},year={2020}}',
         }
         initial = self.render(FIRST, resumed=False)
         for key in TARGETS:
-            self.assertTrue(initial[1][key], key)
+            # The reference points into the last chapter. That page
+            # also holds the bibliography, independent of the citation.
+            self.assertTrue(initial[-1 if key=='bibliography' else 1][key], key)
         self.files[FIRST] = self.files[FIRST].replace('Opening', 'Opening new')
         shifted = self.render(FIRST, initial, require_reuse=True)
         self.assertEqual(shifted[1]['pixels'], initial[1]['pixels'])
-        for key in ('equations', 'citations', 'comments', 'captions', 'cells', 'figures'):
+        for key in ('equations', 'references', 'citations', 'comments', 'captions', 'cells', 'figures'):
             for old, new in zip(initial[1][key], shifted[1][key], strict=True):
                 self.assertEqual((new[0], new[6]), (old[0]+4, FIRST), key)
         # A paragraph split changes later diagnostic tag IDs even where
@@ -190,5 +196,5 @@ Sand & Sky \\
         split = self.render(FIRST, shifted)
         self.assertEqual(split[1]['pixels'], shifted[1]['pixels'])
         self.assertNotEqual(split[1]['mapping'], shifted[1]['mapping'])
-        self.files[LAST] = 'Final words.'
+        self.files[LAST] = self.files[LAST].replace('Closing','Final')
         self.render(LAST, split)
